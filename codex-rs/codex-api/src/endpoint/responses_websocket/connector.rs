@@ -3,6 +3,7 @@
 
 use super::ResponsesWebsocketClient;
 use super::ResponsesWebsocketConnection;
+use super::WebsocketObservationState;
 use super::connect_websocket;
 use super::merge_request_headers;
 use crate::ApiError;
@@ -35,6 +36,7 @@ impl ResponsesWebsocketClient {
             .websocket_url_for_path(RESPONSES_PATH)
             .map_err(|err| ApiError::Stream(format!("failed to build websocket URL: {err}")))?;
         let headers = merge_request_headers(&self.provider.headers, extra_headers, default_headers);
+        let request_observation = Arc::new(WebsocketObservationState::new(&headers, self.endpoint));
         let headers = self.auth.apply_auth_headers(headers).await?;
         // The connector generates Host from the URL unless the final headers supply it.
         let uses_url_host = !headers.contains_key(http::header::HOST);
@@ -49,6 +51,8 @@ impl ResponsesWebsocketClient {
             server_model,
             uses_url_host,
             telemetry,
+            request_observation,
+            self.request_observer.clone(),
         ))
     }
 }
