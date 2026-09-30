@@ -342,8 +342,11 @@ async fn run_compact_task_inner_impl(
         let prompt = Prompt {
             input: turn_input,
             base_instructions,
+            tools: step_context.tool_router.model_visible_specs(),
+            parallel_tool_calls: true,
             prompt_cache_ttl: turn_context.prompt_cache_ttl,
             cyber_access_program: turn_context.cyber_access_program,
+            tool_build_provenance: Some(step_context.tool_router.tool_build_provenance().clone()),
             ..Default::default()
         };
         let responses_metadata = sess
