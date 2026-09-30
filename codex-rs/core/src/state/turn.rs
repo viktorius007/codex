@@ -51,6 +51,7 @@ pub(crate) struct ActiveTurn {
     pub(crate) injected_mail_ids: HashSet<ResponseItemId>,
     pub(crate) prompts: Prompts,
     pub(crate) turn_state: Arc<Mutex<TurnState>>,
+    pub(crate) cancelled_before_start: bool,
 }
 
 /// Whether mailbox deliveries should still be folded into the current turn.
@@ -85,6 +86,7 @@ impl Default for ActiveTurn {
             injected_mail_ids: HashSet::new(),
             prompts: Prompts::default(),
             turn_state: Arc::new(Mutex::new(TurnState::default())),
+            cancelled_before_start: false,
         }
     }
 }

@@ -1,3 +1,4 @@
+mod async_result_admission;
 mod capabilities;
 mod catalog_refresh;
 mod contributors;
@@ -16,6 +17,11 @@ pub use session_isolation::SessionIsolation;
 pub use tool_policy::HostToolPolicy;
 pub use tool_policy::ToolPolicy;
 pub use tool_policy::ToolRestriction;
+
+pub use async_result_admission::AsyncResultAdmissionCandidate;
+pub use async_result_admission::AsyncResultAdmissionContributor;
+pub use async_result_admission::AsyncResultAdmissionDecision;
+pub use async_result_admission::AsyncResultAdmissionInput;
 
 pub use capabilities::ConversationHistorySnapshot;
 pub use capabilities::ExtensionEventSink;
