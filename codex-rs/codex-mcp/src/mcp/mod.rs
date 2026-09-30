@@ -151,7 +151,7 @@ pub struct McpClientConfig {
 /// settings, so its connection, approval policy, and sandbox authority cannot
 /// change independently. Auth remains separate and is supplied explicitly to
 /// runtime entry points such as [`effective_mcp_servers`].
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct McpConfig {
     /// Shared settings that shape client initialization and tool discovery.
     pub client: McpClientConfig,
