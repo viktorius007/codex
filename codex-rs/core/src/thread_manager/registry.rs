@@ -65,6 +65,7 @@ impl ThreadRegistry {
     /// register under the same ID as soon as the caller drops the write lock.
     pub(super) fn remove(threads: &mut LiveThreads, id: &ThreadId) -> Option<Arc<CodexThread>> {
         threads.remove(id).inspect(|thread| {
+            crate::agent::control::cancel_parent_result_residency(thread);
             let services = &thread.session.services;
             services.local_agent_runtime.forget_v2_residency(*id);
             services.mcp_runtime.revoke_ema();
