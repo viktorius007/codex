@@ -116,6 +116,9 @@ pub(crate) async fn prepare_catalogs(
         tools_enabled,
         catalog,
         host_catalog,
+        // Plugin package reads resolve through the snapshot that produced this step's catalog.
+        host_snapshot: HostSkillsSnapshot::for_step(input.step_store, input.turn_store)
+            .filter(|_| providers.has_host_provider()),
         cloud_status,
         config,
     }

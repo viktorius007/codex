@@ -4,6 +4,27 @@ pub(crate) const HOST_READ_INSTRUCTIONS: &str = "For `name` or `plugin:name`, re
 
 pub(crate) const COMPACT_HOST_PATHS: &str = "For `name [r0]` or `plugin:name [r0]`, read `r0/name/SKILL.md`. For `file` entries, use the listed path. Expand each root alias using the skill roots table.";
 
+const COMPACT_HOST_PATHS_WITH_PLUGIN_PACKAGES: &str = "For `name [r0]` or `plugin:name [r0]`, read `r0/name/SKILL.md`. For `file` entries, use the listed path. Expand each root alias using the skill roots table. For `plugin package` entries, pass the listed identifier to `skills.read`.";
+
+const SKILLS_INTRO_WITH_PLUGIN_PACKAGES: &str = "A skill is a set of instructions provided through a `SKILL.md` source. Below is the list of skills that can be used. Each entry includes a name, description, and source locator. `file` locators are on the host filesystem and may use the skill roots table, while `plugin package` locators are stable package identifiers read through `skills.read`.";
+const SKILLS_HOW_TO_USE_WITH_PLUGIN_PACKAGES: &str = r###"- Discovery: The list above is the skills available in this session (name + description + source locator). `file` entries live on the host filesystem; `plugin package` entries are accessed through `skills.read`.
+- Trigger rules: If the user names a skill (with `$SkillName` or plain text) OR the task clearly matches a skill's description shown above, you must use that skill for that turn. Multiple mentions mean use them all. Do not carry skills across turns unless re-mentioned.
+- Missing/blocked: If a named skill isn't in the list or its source can't be read, say so briefly and continue with the best fallback.
+- How to use a skill (progressive disclosure):
+  1) After deciding to use a skill, the main agent must read its `SKILL.md` completely before taking task actions. For a `file` entry, expand any listed root alias and open the path. For a `plugin package`, pass the listed locator directly to `skills.read` as `package`. If a read is paginated, follow `next_cursor` until EOF.
+  2) When `SKILL.md` references another resource, use the same access mechanism. Resolve filesystem paths relative to the directory containing `SKILL.md`; for plugin skills, pass the complete package-contained resource identifier with the same package to `skills.read`.
+  3) If `SKILL.md` points to extra folders such as `references/`, use its routing instructions to identify the files required for the task. The main agent must read each required instruction or reference file itself before acting on it. Do not delegate reading, summarizing, or interpreting skill instructions to a subagent. Subagents may still perform task work when the selected skill allows it.
+  4) For filesystem-backed skills, prefer running or patching provided scripts instead of retyping large code blocks. For plugin skills, use `skills.read` and the available tools; do not invent a local path.
+  5) Reuse provided assets or templates through the same source access mechanism instead of recreating them.
+- Coordination and sequencing:
+  - If multiple skills apply, choose the minimal set that covers the request and state the order you'll use them.
+  - Announce which skill(s) you're using and why (one short line). If you skip an obvious skill, say why.
+- Context hygiene:
+  - Progressive disclosure applies to selecting relevant files, not partially reading a selected instruction file. Do not load unrelated references, scripts, or assets.
+  - Avoid deep reference-chasing: prefer opening only files directly linked from `SKILL.md` unless you're blocked.
+  - When variants exist (frameworks, providers, domains), pick only the relevant reference file(s) and note that choice.
+- Safety and fallback: If a skill can't be applied cleanly (missing files, unclear instructions), state the issue, pick the next-best approach, and continue."###;
+
 const RESOURCE_ALIAS_INSTRUCTIONS: &str = "- Root aliases: Pass short package locators directly to `skills.read`; it resolves their matching alias from `### Skill roots`.";
 
 /// Grouped listings explain discovery beside the rows, before these shared reading rules.
@@ -37,6 +58,8 @@ pub(crate) enum SkillPromptKind {
     Unaliased,
     HostAliases,
     CompactHostAliases,
+    HostPluginPackages,
+    CompactHostPluginPackages,
     ResourceAliases,
     ResourceAliasesV2,
 }
@@ -53,7 +76,11 @@ impl SkillPromptKind {
     pub(crate) fn alias_instructions(self) -> Option<&'static str> {
         match self {
             Self::ResourceAliases | Self::ResourceAliasesV2 => Some(RESOURCE_ALIAS_INSTRUCTIONS),
-            Self::Unaliased | Self::HostAliases | Self::CompactHostAliases => None,
+            Self::Unaliased
+            | Self::HostAliases
+            | Self::CompactHostAliases
+            | Self::HostPluginPackages
+            | Self::CompactHostPluginPackages => None,
         }
     }
 }
@@ -68,7 +95,10 @@ pub(crate) struct SkillPrompt {
 
 impl SkillPrompt {
     pub(crate) fn uses_compact_paths(self) -> bool {
-        self.kind == SkillPromptKind::CompactHostAliases && !self.pathless_host_skills
+        matches!(
+            self.kind,
+            SkillPromptKind::CompactHostAliases | SkillPromptKind::CompactHostPluginPackages
+        ) && !self.pathless_host_skills
     }
 
     fn intro(self) -> String {
@@ -84,6 +114,13 @@ impl SkillPrompt {
                 COMPACT_HOST_PATHS
             }
             .to_owned(),
+            SkillPromptKind::CompactHostPluginPackages => {
+                COMPACT_HOST_PATHS_WITH_PLUGIN_PACKAGES.to_owned()
+            }
+            SkillPromptKind::HostPluginPackages if self.omit_descriptions => {
+                SKILLS_INTRO_WITH_PLUGIN_PACKAGES.replace("name, description, and", with_locator)
+            }
+            SkillPromptKind::HostPluginPackages => SKILLS_INTRO_WITH_PLUGIN_PACKAGES.to_owned(),
             SkillPromptKind::HostAliases => {
                 let fields = if self.pathless_host_skills {
                     format!("{names}. Pass the listed name as `package` to `skills.read`")
@@ -150,6 +187,11 @@ impl SkillPrompt {
 {usage}"###
                 )
             }
+            SkillPromptKind::HostPluginPackages | SkillPromptKind::CompactHostPluginPackages => {
+                SKILLS_HOW_TO_USE_WITH_PLUGIN_PACKAGES
+                    .replace("name + description", fields)
+                    .replace("skill's description", &format!("skill's {trigger}"))
+            }
             SkillPromptKind::HostAliases | SkillPromptKind::CompactHostAliases => {
                 let path = paths_only(" + short path");
                 let location = paths_only(
@@ -205,10 +247,11 @@ pub(crate) fn render_available_skills_body(
         }
         lines.extend(skill_root_lines.iter().cloned());
     }
-    if skill_lines
-        .iter()
-        .any(|line| line.contains("(executor package: ") || line.contains("(cloud package: "))
-    {
+    if skill_lines.iter().any(|line| {
+        line.contains("(plugin package: ")
+            || line.contains("(executor package: ")
+            || line.contains("(cloud package: ")
+    }) {
         lines.push(
             "Read a skill package directly with `skills.read({\"package\":\"<package>\"})` to read its `SKILL.md`; root aliases are resolved automatically. To read another file from that skill, use the same `package` and pass the file's complete `skill://` identifier as `resource`. If the package is not provided, use `skills.list` to find it."
                 .to_string(),

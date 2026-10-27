@@ -384,6 +384,7 @@ fn grouped_updates_only_emit_visible_changes_within_the_remaining_window_budget(
                 tools_enabled: true,
                 host_catalog: None,
                 host_reads: None,
+                host_snapshot: None,
                 catalog: SkillStepCatalog::new(
                     /*cloud*/ None,
                     SkillCatalog {

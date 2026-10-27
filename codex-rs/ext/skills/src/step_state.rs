@@ -25,6 +25,8 @@ pub(crate) struct SkillsStepState {
     pub(crate) catalog: SkillStepCatalog,
     pub(crate) host_catalog: Option<SkillCatalog>,
     pub(crate) host_reads: Option<HostReads>,
+    /// Host snapshot behind `host_catalog`; plugin package reads resolve through it.
+    pub(crate) host_snapshot: Option<Arc<HostSkillsSnapshot>>,
     pub(crate) cloud_status: CatalogStatus,
     pub(crate) config: crate::SkillsExtensionConfig,
 }

@@ -289,6 +289,9 @@ impl Entry {
                 };
                 self.add_route(route, child);
             }
+            SkillSourceKind::Host if skill.is_plugin_package() => {
+                self.add_route(format!("plugin package {}", skill.id.0), child);
+            }
             SkillSourceKind::Host => {
                 let file = skill.rendered_path();
                 let directory = skill.alias_root().filter(|root| {

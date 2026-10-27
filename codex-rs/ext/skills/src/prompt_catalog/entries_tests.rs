@@ -77,6 +77,7 @@ pub(super) fn fixture_for_discovery(mask: u32, discovery_v2: bool) -> SkillsStep
         tools_enabled: mask & 6 != 0,
         host_catalog: Some(host),
         host_reads: None,
+        host_snapshot: None,
         catalog: SkillStepCatalog::new(
             (mask & 2 != 0).then_some(cloud),
             executor,

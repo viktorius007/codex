@@ -284,6 +284,9 @@ impl<'a> SkillLine<'a> {
                 locator.clear();
                 SkillLineFormat::HostName
             }
+            SkillSourceKind::Host if entry.is_plugin_package() => {
+                SkillLineFormat::Locator("plugin package")
+            }
             SkillSourceKind::Host
                 if policy.compress_host_paths
                     && locator != entry.unaliased_locator()
@@ -758,7 +761,11 @@ struct CatalogLines<'a> {
 impl<'a> CatalogLines<'a> {
     fn unaliased(entries: &[&'a SkillCatalogEntry], policy: SkillCatalogRenderPolicy) -> Self {
         Self {
-            prompt: policy.prompt(SkillPromptKind::Unaliased),
+            prompt: policy.prompt(prompt_kind_for_entries(
+                entries,
+                policy,
+                SkillPromptKind::Unaliased,
+            )),
             skills: entries
                 .iter()
                 .map(|entry| SkillLine::new(entry, policy))
@@ -788,7 +795,9 @@ impl<'a> CatalogLines<'a> {
             })
             .collect::<Vec<_>>();
         Self {
-            prompt: policy.prompt(
+            prompt: policy.prompt(prompt_kind_for_entries(
+                entries,
+                policy,
                 entries
                     .first()
                     .map(|entry| {
@@ -807,13 +816,28 @@ impl<'a> CatalogLines<'a> {
                         }
                     })
                     .unwrap_or(SkillPromptKind::Unaliased),
-            ),
+            )),
             skills,
             root_lines: match plan {
                 Cow::Borrowed(plan) => plan.root_lines_for(&used_roots),
                 Cow::Owned(plan) => plan.root_lines(),
             },
         }
+    }
+}
+
+/// Host catalogs containing plugin packages explain both `file` and `plugin package` locators.
+fn prompt_kind_for_entries(
+    entries: &[&SkillCatalogEntry],
+    policy: SkillCatalogRenderPolicy,
+    default: SkillPromptKind,
+) -> SkillPromptKind {
+    if policy.pathless_host_skills || !entries.iter().any(|entry| entry.is_plugin_package()) {
+        default
+    } else if default == SkillPromptKind::CompactHostAliases {
+        SkillPromptKind::CompactHostPluginPackages
+    } else {
+        SkillPromptKind::HostPluginPackages
     }
 }
 

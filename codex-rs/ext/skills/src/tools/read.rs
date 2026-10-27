@@ -189,6 +189,17 @@ impl ToolExecutor for ReadTool {
                         }
                         Some((*entry, selected_source))
                     })
+                    .or_else(|| {
+                        if source.is_some() {
+                            return None;
+                        }
+                        let entry = step.host_catalog.as_ref()?.entries.iter().find(|entry| {
+                            entry.enabled
+                                && entry.is_plugin_package()
+                                && entry.id.0 == args.package.as_str()
+                        })?;
+                        Some((entry, entry.primary_source()))
+                    })
                     .ok_or_else(|| {
                         outcome = if !matches.is_empty() {
                             "source_unavailable"
@@ -214,7 +225,7 @@ impl ToolExecutor for ReadTool {
                 let authority = selected_source.authority.clone();
                 let package = selected_source.package.clone();
                 let host = authority.kind == SkillSourceKind::Host;
-                let main_prompt = if host {
+                let main_prompt = if host && !skill_entry.is_plugin_package() {
                     SkillResourceId::new("SKILL.md")
                 } else {
                     selected_source.main_prompt.clone()
@@ -260,7 +271,9 @@ impl ToolExecutor for ReadTool {
                 let (context, access_key) = match authority.kind {
                     SkillSourceKind::Host => (
                         SkillReadContext::Host {
-                            host_snapshot: host_reads.and_then(|reads| reads.snapshot.clone()),
+                            host_snapshot: host_reads
+                                .and_then(|reads| reads.snapshot.clone())
+                                .or_else(|| step.host_snapshot.clone()),
                             package_access: host_access
                                 .as_ref()
                                 .map(|access| access as &dyn EnvironmentAccess),
@@ -552,7 +565,8 @@ fn resolve_resource(
         return Ok(main.clone());
     }
     if relative_reads {
-        let host = *kind == SkillSourceKind::Host;
+        // Plugin packages use `skill://` resources like the other package sources.
+        let host = *kind == SkillSourceKind::Host && !package.0.starts_with("skill://");
         let full_id = !host && resource.starts_with("skill://");
         let valid = if full_id {
             package.relative_resource_path(&resource).is_some()

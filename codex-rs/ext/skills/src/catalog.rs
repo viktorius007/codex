@@ -364,6 +364,7 @@ impl SkillCatalogEntry {
     pub(crate) fn unaliased_locator(&self) -> &str {
         match &self.authority.kind {
             SkillSourceKind::Executor | SkillSourceKind::Cloud => self.id.0.as_str(),
+            SkillSourceKind::Host if self.is_plugin_package() => self.id.0.as_str(),
             SkillSourceKind::Host | SkillSourceKind::Custom(_) => self.rendered_path(),
         }
     }
@@ -372,6 +373,11 @@ impl SkillCatalogEntry {
         self.display_path
             .as_deref()
             .unwrap_or_else(|| self.main_prompt.as_str())
+    }
+
+    /// Host plugin skills use stable `skill://<plugin_id>` packages instead of cache paths.
+    pub(crate) fn is_plugin_package(&self) -> bool {
+        self.authority.kind == SkillSourceKind::Host && self.id.0.starts_with("skill://")
     }
 
     pub(crate) fn alias_root(&self) -> Option<&str> {
