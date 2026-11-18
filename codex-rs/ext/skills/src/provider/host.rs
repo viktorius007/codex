@@ -273,6 +273,8 @@ fn catalog_entry_from_skill(
     .with_prompt_scope(skill.scope)
     .with_dependencies(skill.dependencies.clone());
 
+    entry.analytics_scope = Some(skill.scope);
+
     if !enabled {
         entry = entry.disabled();
     }
