@@ -3085,6 +3085,7 @@ dependencies = [
  "codex-async-utils",
  "codex-attachment-store",
  "codex-backend-client",
+ "codex-cache-diagnostics",
  "codex-client",
  "codex-code-mode",
  "codex-config",
