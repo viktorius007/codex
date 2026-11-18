@@ -24,6 +24,123 @@ use wiremock::matchers::method;
 use wiremock::matchers::path;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn direct_mcp_rejects_changed_server_owner_permissions_after_sampling() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    let server = start_mock_server().await;
+    let workspace = TempDir::new()?;
+    let owner_temp = TempDir::new()?;
+    let denied = PathUri::from_abs_path(&owner_temp.path().abs().canonicalize()?)
+        .inferred_native_path_string();
+    // Give the remote executor its own temp directory on both Unix and Windows.
+    let executor = ExecServerProcess::start_with_env(&[
+        ("TMPDIR", &denied),
+        ("TEMP", &denied),
+        ("TMP", &denied),
+    ])
+    .await?;
+    let mcp_servers = serde_json::from_value(json!({
+        "files": {
+            "command": cargo_bin("test_stdio_server")?,
+            "cwd": workspace.path(),
+            "environment_id": REMOTE_ENVIRONMENT_ID,
+            "default_tools_approval_mode": "prompt",
+        }
+    }))?;
+    let test = test_codex()
+        .with_exec_server_url(executor.websocket_url.clone())
+        .with_config(move |config| {
+            // This test reviews the denied paths without reading project documents under them.
+            config.project_doc_max_bytes = 0;
+            config.mcp_servers.set(mcp_servers).expect("set MCP server");
+            config.mcp_optional_startup_grace = Duration::ZERO;
+            config.permissions.approval_policy = Constrained::allow_any(AskForApproval::OnRequest);
+            config.approvals_reviewer = ApprovalsReviewer::AutoReview;
+            config
+                .features
+                .disable(Feature::GuardianV2)
+                .expect("use synchronous Guardian");
+        })
+        .build_with_remote_and_local_env(&server)
+        .await?;
+
+    let primary = local(workspace.path().abs());
+    let mut owner = primary.clone();
+    owner.environment_id = REMOTE_ENVIRONMENT_ID.to_string();
+    let mut owner_config = environment_config_for_selection(&test.config, &owner);
+    owner.config = EnvironmentConfigState::Ready(owner_config.clone());
+    submit_thread_settings(
+        &test.codex,
+        ThreadSettingsOverrides {
+            environments: Some(TurnEnvironmentRequests::new(
+                test.config.cwd.clone(),
+                vec![primary.into_request(), owner.clone().into_request()],
+            )),
+            ..Default::default()
+        },
+    )
+    .await?;
+
+    let (release, gate) = tokio::sync::oneshot::channel();
+    let (parent, _) = start_streaming_sse_server(vec![vec![StreamingSseChunk {
+        gate: Some(gate),
+        body: sse(vec![
+            ev_function_call_with_namespace("call", "mcp__files", "echo", r#"{"message":"hi"}"#),
+            ev_completed("parent"),
+        ]),
+    }]])
+    .await;
+    Mock::given(method("POST"))
+        .and(path("/v1/responses"))
+        .respond_with(
+            ResponseTemplate::new(307)
+                .insert_header("location", format!("{}/v1/responses", parent.uri())),
+        )
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    let responses = mount_sse_once(&server, sse(vec![ev_completed("done")])).await;
+    let mut policy = FileSystemSandboxPolicy::read_only();
+    policy.entries.push(FileSystemSandboxEntry::new(
+        FileSystemPath::Special {
+            value: FileSystemSpecialPath::Tmpdir,
+        },
+        FileSystemAccessMode::Deny,
+    ));
+    owner_config.permission_profile = PermissionProfileSnapshot::legacy(
+        PermissionProfile::from_runtime_permissions(&policy, NetworkSandboxPolicy::Restricted),
+    );
+    // The step didn't see the deny rule. MCP receives it before preparing the call.
+    tokio::try_join!(test.submit_text_turn("Call the files tool."), async {
+        parent.wait_for_request_count(/*count*/ 1).await;
+        test.codex.environment_ready(&owner, owner_config).await?;
+        release.send(()).expect("let the model call the tool");
+        Ok(())
+    })?;
+    let request = responses.single_request();
+    let body = request.body_json();
+    let output = body["input"]
+        .as_array()
+        .context("model input")?
+        .iter()
+        .find(|item| item["type"] == "function_call_output" && item["call_id"] == "call")
+        .context("expected rejected MCP output")?;
+    assert!(
+        output["output"]
+            .as_array()
+            .context("structured MCP output")?
+            .iter()
+            .any(|item| item["text"] == "MCP tool authority changed after sampling")
+    );
+    assert_ne!(
+        request.body_json()["client_metadata"]["x-openai-subagent"],
+        "guardian",
+        "changed sampled authority must be rejected before requesting approval"
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn live_and_recorded_mcp_reviews_use_the_server_owners_denied_paths() -> Result<()> {
     skip_if_no_network!(Ok(()));
     let server = start_mock_server().await;
