@@ -570,7 +570,7 @@ async fn sampled_mcp_call_does_not_bypass_narrowed_tool_allowlist() -> anyhow::R
         &output,
         &old_calls,
         &new_calls,
-        "MCP tool is no longer available",
+        &format!("MCP tool `{SERVER_NAME}/calendar_create_event` is not available to the model"),
     );
     Ok(())
 }
