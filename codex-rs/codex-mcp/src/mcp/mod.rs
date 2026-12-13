@@ -239,9 +239,9 @@ pub struct McpConfig {
 /// equivalent republish must still compare equal; they are excluded.
 impl PartialEq for McpConfig {
     fn eq(&self, other: &Self) -> bool {
-        self.chatgpt_base_url == other.chatgpt_base_url
+        self.client == other.client
+            && self.parent_bindings == other.parent_bindings
             && self.apps_mcp_product_sku == other.apps_mcp_product_sku
-            && self.requires_read_only_mcp_tools == other.requires_read_only_mcp_tools
             && self.codex_home == other.codex_home
             && self.mcp_enterprise_managed_auth == other.mcp_enterprise_managed_auth
             && self.xaa_enabled == other.xaa_enabled
@@ -269,13 +269,10 @@ impl PartialEq for McpConfig {
             && self.apps_early_resource_discovery == other.apps_early_resource_discovery
             && self.prefix_mcp_tool_names == other.prefix_mcp_tool_names
             && self.non_prefixed_mcp_tool_servers == other.non_prefixed_mcp_tool_servers
-            && self.protocol_mode == other.protocol_mode
-            && self.discover_local_stdio == other.discover_local_stdio
-            && self.mcp_tool_list_changed == other.mcp_tool_list_changed
             && self.host_owned_apps_protocol_mode == other.host_owned_apps_protocol_mode
-            && self.client_elicitation_capability == other.client_elicitation_capability
             && self.mcp_server_catalog == other.mcp_server_catalog
             && self.connector_snapshot == other.connector_snapshot
+            && self.executor_discovery_v2 == other.executor_discovery_v2
     }
 }
 

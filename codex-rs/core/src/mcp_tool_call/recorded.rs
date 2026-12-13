@@ -26,11 +26,7 @@ pub(crate) async fn prepare_review_request(
         .map_err(|error| FunctionCallError::RespondToModel(error.to_string()))?;
     let call = invocation
         .session
-        .prepare_mcp_call(
-            &invocation.step_context.mcp,
-            advertised_tool.server_key(),
-            advertised_tool.tool.name.as_ref(),
-        )
+        .prepare_mcp_call(&invocation.step_context.mcp, advertised_tool)
         .await
         .map_err(|err| FunctionCallError::RespondToModel(format!("{err:#}")))?;
     let mcp_invocation = McpInvocation {

@@ -14,7 +14,7 @@ use serde_json::Value;
 use crate::McpServerSource;
 use crate::ResolvedMcpServer;
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, PartialEq, Eq, Deserialize)]
 struct Binding {
     plugin_id: String,
     server_name: String,
@@ -24,7 +24,7 @@ struct Binding {
 }
 
 /// Host plugin endpoints captured once by a stdio app-server. Other runtimes default to none.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ParentMcpBindings(Arc<[Binding]>);
 
 impl ParentMcpBindings {
