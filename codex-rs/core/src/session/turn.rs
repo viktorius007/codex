@@ -7,6 +7,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::Instant;
 
+use crate::cache_diagnostics::CacheDiagnosticAttemptSequencer;
 use crate::client::ModelClientSession;
 use crate::client::SamplingOptions;
 use crate::client_common::Prompt;
@@ -2229,6 +2230,7 @@ pub(crate) fn build_prompt(
         ),
         prompt_cache_ttl: turn_context.prompt_cache_ttl,
         cyber_access_program: turn_context.cyber_access_program,
+        tool_build_provenance: Some(step_context.tool_router.tool_build_provenance().clone()),
     }
 }
 
@@ -2298,6 +2300,7 @@ async fn run_sampling_request(
         incremental_tools,
     );
     let mut retry_state = ResponsesStreamRetryState::default();
+    let diagnostic_attempts = CacheDiagnosticAttemptSequencer::default();
     let mut initial_input = Some(input);
     let mut audio_recovery = crate::compact_audio::Recovery::default();
     let mut notify_messages = Vec::new();
@@ -2437,6 +2440,7 @@ async fn run_sampling_request(
             cancellation_token.child_token(),
             &mut draining_for_mailbox,
             &tool_cancellation,
+            &diagnostic_attempts,
         )
         .await;
         if SamplingInterrupt::enabled(&turn_context) && tool_cancellation.is_cancelled() {
@@ -3369,6 +3373,7 @@ async fn try_run_sampling_request(
     cancellation_token: CancellationToken,
     draining_for_mailbox: &mut bool,
     tool_cancellation: &CancellationToken,
+    diagnostic_attempts: &CacheDiagnosticAttemptSequencer,
 ) -> CodexResult<SamplingRequestResult> {
     let turn_context = Arc::clone(&step_context.turn);
     #[expect(deprecated, reason = "Classify feedback using the initial turn cwd.")]
@@ -3440,6 +3445,7 @@ async fn try_run_sampling_request(
                 },
                 responses_metadata,
                 &inference_trace,
+                diagnostic_attempts,
             )
             .instrument(trace_span!("stream_request"));
         let send = async {
