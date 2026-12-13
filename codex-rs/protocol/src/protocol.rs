@@ -1584,9 +1584,6 @@ pub enum EventMsg {
     /// Conversation history was compacted (either automatically or manually).
     ContextCompacted(ContextCompactedEvent),
 
-    /// The model-visible tool catalog changed between turns of one thread.
-    ToolCatalogChanged(ToolCatalogChangedEvent),
-
     /// Legacy persisted marker for dropping the last N user turns.
     /// Retained for replay of existing rollouts; live rollback operations are unsupported.
     ThreadRolledBack(ThreadRolledBackEvent),
@@ -1785,6 +1782,10 @@ pub enum EventMsg {
 
     /// Path-based v2 sub-agent activity.
     SubAgentActivity(SubAgentActivityEvent),
+
+    // Keep this local variant after the upstream variants to preserve numeric rollout tags.
+    /// The model-visible tool catalog changed between turns of one thread.
+    ToolCatalogChanged(ToolCatalogChangedEvent),
 }
 
 impl EventMsg {
