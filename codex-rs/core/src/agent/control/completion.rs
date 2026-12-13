@@ -139,6 +139,7 @@ impl LocalAgentControl {
                     TurnStartOptions::default(),
                 )
                 .await
+                .map(|_| ())
             };
         if let Some(metrics) = codex_otel::global() {
             let _ = metrics.counter(

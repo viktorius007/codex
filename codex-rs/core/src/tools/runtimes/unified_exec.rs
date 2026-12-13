@@ -601,7 +601,9 @@ impl<'a> ToolRuntime<UnifiedExecRequest<'_>, UnifiedExecAttempt> for UnifiedExec
                 } else {
                     SandboxPermissions::UseDefault
                 },
-                &file_system_sandbox_policy,
+                file_system_sandbox_policy.has_denied_read_restrictions_for_convention(
+                    prepared.turn_environment.executor_path_convention(),
+                ),
             ),
             prepared.permissions.additional_permissions.as_ref(),
             internal_permissions.as_ref(),

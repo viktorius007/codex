@@ -350,16 +350,19 @@ impl InputQueue {
     async fn drain_async_results_except(&self, deferred: &[u64]) -> Vec<TurnInput> {
         let mut pending = self.pending_async_results.lock().await;
         let mut consumed = 0;
-        pending
-            .extract_if(.., |result| {
-                if consumed == MAX_ASYNC_RESULTS_PER_TURN || deferred.contains(&result.id) {
-                    return false;
-                }
+        let mut inputs = Vec::new();
+        for _ in 0..pending.len() {
+            let Some(result) = pending.pop_front() else {
+                break;
+            };
+            if consumed == MAX_ASYNC_RESULTS_PER_TURN || deferred.contains(&result.id) {
+                pending.push_back(result);
+            } else {
                 consumed += 1;
-                true
-            })
-            .flat_map(|result| result.input)
-            .collect()
+                inputs.extend(result.input);
+            }
+        }
+        inputs
     }
 
     pub(crate) async fn subscribe_activity(
@@ -736,6 +739,7 @@ impl InputQueue {
                 pending.push_front(PendingMailboxCommunication::new(
                     communication,
                     TurnStartOptions::default(),
+                    /*async_result_origin*/ None,
                 ));
             }
         }
