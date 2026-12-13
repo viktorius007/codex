@@ -1,5 +1,5 @@
-use crate::endpoint::responses::ResponsesEndpoint;
 use crate::requests::Compression;
+use bytes::Bytes;
 use http::HeaderMap;
 use std::sync::Arc;
 
@@ -7,19 +7,33 @@ const RESPONSES_LITE_HEADER: &str = "x-openai-internal-codex-responses-lite";
 pub(crate) const WS_REQUEST_HEADER_RESPONSES_LITE_CLIENT_METADATA_KEY: &str =
     "ws_request_header_x_openai_internal_codex_responses_lite";
 
-/// Receives exact request bytes and a closed set of safe transport identities.
+/// Logical Responses request routes reported to request observers.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ResponsesEndpoint {
+    /// Regular user-owned model inference.
+    #[default]
+    Responses,
+    /// Full Guardian approval-review agent inference.
+    Guardian,
+    /// Lightweight asynchronous Guardian risk classification.
+    GuardianClassifier,
+}
+
+/// Receives encoded request bytes and a closed set of safe transport identities.
 ///
+/// Request bodies exclude private connector results. When a request carries private
+/// results, the observation uses the bytes that would be sent without those results.
 /// Implementations are responsible for containing their own failures so observation never
 /// interrupts an inference request.
 pub trait ResponsesRequestObserver: Send + Sync {
     /// Observes one prepared Responses HTTP request before authentication.
     fn observe_http(&self, observation: HttpRequestObservation<'_>);
 
-    /// Observes one exact Responses WebSocket text request immediately before it is sent.
+    /// Observes one Responses WebSocket text request when its send starts.
     fn observe_websocket(&self, observation: WebsocketRequestObservation<'_>);
 }
 
-/// Exact HTTP request bytes and safe identity fields captured before authentication.
+/// Canonical HTTP request bytes and safe identity fields captured before authentication.
 pub struct HttpRequestObservation<'a> {
     pub uncompressed_json: &'a [u8],
     pub prepared_body: &'a [u8],
@@ -28,7 +42,7 @@ pub struct HttpRequestObservation<'a> {
     pub identity: SafeTransportIdentity<'a>,
 }
 
-/// Exact WebSocket request bytes and safe identity fields captured at the send boundary.
+/// Canonical WebSocket request bytes and safe identity fields captured at the send boundary.
 pub struct WebsocketRequestObservation<'a> {
     pub wire_json: &'a [u8],
     pub endpoint: ResponsesEndpoint,
@@ -94,13 +108,29 @@ impl WebsocketObservationState {
     }
 }
 
-pub(crate) struct PreparedWebsocketRequest {
-    pub(crate) text: String,
+pub(crate) struct PendingWebsocketObservation {
+    pub(crate) text: Bytes,
     pub(crate) observation: Arc<WebsocketObservationState>,
-    pub(crate) observer: Option<Arc<dyn ResponsesRequestObserver>>,
+    pub(crate) observer: Arc<dyn ResponsesRequestObserver>,
     pub(crate) responses_lite: Option<String>,
     pub(crate) previous_response_id: Option<String>,
     pub(crate) connection_reused: bool,
+}
+
+impl PendingWebsocketObservation {
+    pub(crate) fn observe(self) {
+        let mut identity = self.observation.identity();
+        identity.responses_lite = self.responses_lite.as_deref().map(str::as_bytes);
+        identity.previous_response_id = self.previous_response_id.as_deref().map(str::as_bytes);
+        self.observer
+            .observe_websocket(WebsocketRequestObservation {
+                wire_json: &self.text,
+                endpoint: self.observation.endpoint,
+                identity,
+                connection_reused: self.connection_reused,
+                incremental: self.previous_response_id.is_some(),
+            });
+    }
 }
 
 impl OwnedSafeTransportIdentity {

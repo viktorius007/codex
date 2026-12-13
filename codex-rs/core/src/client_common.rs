@@ -46,8 +46,8 @@ pub struct Prompt {
 
     pub(crate) cyber_access_program: Option<codex_protocol::turn_input::CyberAccessProgram>,
 
-    /// Provenance of the dynamic inputs behind `tools`, recorded into cache
-    /// diagnostics so a changed serialized tool array can be attributed.
+    /// Local diagnostics about tool construction, carried outside provider and rollout requests.
+    #[serde(skip)]
     pub(crate) tool_build_provenance: Option<crate::tools::router::ToolBuildProvenance>,
 }
 

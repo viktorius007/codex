@@ -98,6 +98,7 @@ fn request(canary: &str, input_count: usize, tool_count: usize) -> ResponsesApiR
             format!("metadata-value-{canary}"),
         )])),
         access_programs: None,
+        request_country: Default::default(),
     }
 }
 

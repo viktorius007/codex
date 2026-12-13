@@ -15,6 +15,12 @@ use crate::ResponseEngineTiming;
 use crate::common::ResponseEvent;
 use crate::common::ResponseInterrupt;
 use crate::error::ApiError;
+use crate::request_observer::HttpRequestObservation;
+use crate::request_observer::PendingWebsocketObservation;
+use crate::request_observer::ResponsesEndpoint;
+use crate::request_observer::ResponsesRequestObserver;
+use crate::request_observer::WebsocketObservationState;
+use crate::request_observer::WebsocketRequestObservation;
 use crate::telemetry::WebsocketTelemetry;
 use assert_matches::assert_matches;
 use bytes::Bytes;
@@ -23,11 +29,14 @@ use codex_http_client::NetworkPolicyDenied;
 use futures::FutureExt;
 use futures::SinkExt;
 use futures::StreamExt;
+use http::HeaderMap;
 use http::StatusCode;
 use pretty_assertions::assert_eq;
 use std::io;
 use std::sync::Arc;
 use std::sync::OnceLock;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tokio::io::AsyncBufReadExt;
 use tokio::io::BufStream;
@@ -50,6 +59,19 @@ const TIMEOUT: Duration = Duration::from_secs(3);
 const RATE_LIMIT: &str = r#"{"type":"error","status":429,"error":{"code":"rate_limit_exceeded"}}"#;
 const CREATED: &str = r#"{"type":"response.created","response":{"id":"resp_test"}}"#;
 const COMPLETED_WITH_USAGE: &str = r#"{"type":"response.completed","response":{"id":"resp_test","usage":{"input_tokens":1,"output_tokens":2,"total_tokens":3}}}"#;
+
+#[derive(Default)]
+struct WebsocketObservationCount(AtomicUsize);
+
+impl ResponsesRequestObserver for WebsocketObservationCount {
+    fn observe_http(&self, _observation: HttpRequestObservation<'_>) {
+        panic!("unexpected HTTP observation");
+    }
+
+    fn observe_websocket(&self, _observation: WebsocketRequestObservation<'_>) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+    }
+}
 
 async fn backpressured_websockets(
     capacity: usize,
@@ -116,6 +138,7 @@ async fn upload_with_interrupt(
         &mut client,
         tx,
         WsRequestText {
+            observation: None,
             text: large_request_text(),
             private: false,
         },
@@ -184,7 +207,11 @@ async fn ready_messages_do_not_starve_a_pending_write() {
         let (tx, _rx) = mpsc::unbounded_channel();
 
         let result = WsPump::new(&mut socket, tx)
-            .send_frames("request".into(), Instant::now() + TIMEOUT)
+            .send_frames(
+                "request".into(),
+                Instant::now() + TIMEOUT,
+                /*observation*/ None,
+            )
             .await;
         assert!(matches!(result, WsSendOutcome::Flushed));
         assert!(
@@ -206,7 +233,11 @@ async fn backpressured_upload_bounds_read_ahead_across_frames() {
 
     // Reads are always ready while the small transport requires many polls per outgoing frame.
     let mut pump = WsPump::new(&mut socket, tx);
-    let send = pump.send_frames(large_request_text(), Instant::now() + TIMEOUT);
+    let send = pump.send_frames(
+        large_request_text(),
+        Instant::now() + TIMEOUT,
+        /*observation*/ None,
+    );
     let (result, received) =
         tokio::time::timeout(TIMEOUT, async { tokio::join!(send, peer.next()) })
             .await
@@ -353,14 +384,31 @@ async fn size_close_before_first_frame_is_not_an_upload_rejection() {
         .build();
     let mut socket = WebSocketStream::from_raw_socket(io, Role::Client, None).await;
     let (tx, _rx) = mpsc::unbounded_channel();
+    let observer = Arc::new(WebsocketObservationCount::default());
+    let observation = PendingWebsocketObservation {
+        text: Bytes::from_static(b"request"),
+        observation: Arc::new(WebsocketObservationState::new(
+            &HeaderMap::new(),
+            ResponsesEndpoint::Responses,
+        )),
+        observer: observer.clone(),
+        responses_lite: None,
+        previous_response_id: None,
+        connection_reused: false,
+    };
 
     // The pump has dequeued a command and is about to write its first frame.
     assert!(matches!(
         WsPump::new(&mut socket, tx)
-            .send_frames("request".into(), Instant::now() + TIMEOUT)
+            .send_frames(
+                "request".into(),
+                Instant::now() + TIMEOUT,
+                Some(observation),
+            )
             .await,
         WsSendOutcome::NotStarted(_)
     ));
+    assert_eq!(observer.0.load(Ordering::Relaxed), 0);
 }
 
 #[tokio::test(start_paused = true)]

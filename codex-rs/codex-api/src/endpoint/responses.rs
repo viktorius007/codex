@@ -5,6 +5,10 @@ use crate::common::with_tool_results;
 use crate::endpoint::session::EndpointSession;
 use crate::error::ApiError;
 use crate::provider::Provider;
+use crate::request_observer::HttpRequestObservation;
+use crate::request_observer::ResponsesEndpoint;
+use crate::request_observer::ResponsesRequestObserver;
+use crate::request_observer::SafeTransportIdentity;
 use crate::requests::Compression;
 use crate::requests::headers::build_session_headers;
 use crate::requests::headers::insert_header;
@@ -13,6 +17,7 @@ use crate::sse::spawn_response_stream;
 use crate::telemetry::SseTelemetry;
 use codex_client::EncodedJsonBody;
 use codex_client::HttpTransport;
+use codex_client::RequestBody;
 use codex_client::RequestCompression;
 use codex_client::RequestTelemetry;
 use codex_client::TransportError;
@@ -30,6 +35,8 @@ use tracing::instrument;
 pub struct ResponsesClient<T: HttpTransport> {
     session: EndpointSession<T>,
     sse_telemetry: Option<Arc<dyn SseTelemetry>>,
+    request_observer: Option<Arc<dyn ResponsesRequestObserver>>,
+    endpoint: ResponsesEndpoint,
 }
 
 #[derive(Default)]
@@ -48,6 +55,8 @@ impl<T: HttpTransport> ResponsesClient<T> {
         Self {
             session: EndpointSession::new(transport, provider, auth),
             sse_telemetry: None,
+            request_observer: None,
+            endpoint: ResponsesEndpoint::Responses,
         }
     }
 
@@ -59,7 +68,20 @@ impl<T: HttpTransport> ResponsesClient<T> {
         Self {
             session: self.session.with_request_telemetry(request),
             sse_telemetry: sse,
+            ..self
         }
+    }
+
+    /// Attaches an observer for the prepared request and safe transport identity.
+    pub fn with_request_observer(mut self, observer: Arc<dyn ResponsesRequestObserver>) -> Self {
+        self.request_observer = Some(observer);
+        self
+    }
+
+    /// Selects the logical route reported to the request observer.
+    pub fn with_endpoint(mut self, endpoint: ResponsesEndpoint) -> Self {
+        self.endpoint = endpoint;
+        self
     }
 
     pub async fn stream_request(
@@ -110,16 +132,19 @@ impl<T: HttpTransport> ResponsesClient<T> {
             insert_header(&mut headers, "x-openai-subagent", &subagent);
         }
 
+        let mut observer = self.request_observer.as_deref();
         if !tool_results.is_empty()
             && let Ok(json) = std::str::from_utf8(body.as_bytes())
             && let Some(json) = with_tool_results(json, &tool_results)
         {
             let stream = self
                 .stream_encoded(
-                    body.with_private_json(json),
+                    body.clone(),
+                    Some(body.with_private_json(json)),
                     headers.clone(),
                     compression,
                     turn_state.clone(),
+                    observer.take(),
                 )
                 .await;
             // A redirect that preserves the request body must start over without private results.
@@ -134,8 +159,15 @@ impl<T: HttpTransport> ResponsesClient<T> {
                 return stream;
             }
         }
-        self.stream_encoded(body, headers, compression, turn_state)
-            .await
+        self.stream_encoded(
+            body,
+            /*private_body*/ None,
+            headers,
+            compression,
+            turn_state,
+            observer,
+        )
+        .await
     }
 
     #[instrument(
@@ -158,35 +190,81 @@ impl<T: HttpTransport> ResponsesClient<T> {
     ) -> Result<ResponseStream, ApiError> {
         let body = EncodedJsonBody::encode(&body)
             .map_err(|e| ApiError::Stream(format!("failed to encode responses request: {e}")))?;
-        self.stream_encoded(body, extra_headers, compression, turn_state)
-            .await
+        self.stream_encoded(
+            body,
+            /*private_body*/ None,
+            extra_headers,
+            compression,
+            turn_state,
+            self.request_observer.as_deref(),
+        )
+        .await
     }
 
     async fn stream_encoded(
         &self,
         body: EncodedJsonBody,
+        private_body: Option<EncodedJsonBody>,
         extra_headers: HeaderMap,
         compression: Compression,
         turn_state: Option<Arc<OnceLock<String>>>,
+        observer: Option<&dyn ResponsesRequestObserver>,
     ) -> Result<ResponseStream, ApiError> {
         let request_compression = match compression {
             Compression::None => RequestCompression::None,
             Compression::Zstd => RequestCompression::Zstd,
         };
 
+        let has_private_body = private_body.is_some();
+        let observation = observer.map(|observer| (observer, body.clone()));
         let stream_response = self
             .session
             .stream_encoded_json_with(
                 Method::POST,
                 "/responses",
                 extra_headers,
-                Some(body),
+                Some(private_body.unwrap_or(body)),
                 |req| {
                     req.headers.insert(
                         http::header::ACCEPT,
                         HeaderValue::from_static("text/event-stream"),
                     );
                     req.compression = request_compression;
+                },
+                |prepared| {
+                    let Some((observer, canonical)) = observation else {
+                        return;
+                    };
+                    // Prepare the public equivalent only when the real compressed body
+                    // contains private connector results. Otherwise reuse existing bytes.
+                    let canonical_prepared;
+                    let prepared_body = if !has_private_body {
+                        let Some(RequestBody::EncodedJson(body)) = &prepared.body else {
+                            return;
+                        };
+                        body.as_bytes()
+                    } else if compression == Compression::None {
+                        canonical.as_bytes()
+                    } else {
+                        let mut public_request = prepared.clone();
+                        public_request
+                            .headers
+                            .remove(http::header::CONTENT_ENCODING);
+                        public_request.body = Some(RequestBody::EncodedJson(canonical.clone()));
+                        public_request.compression = request_compression;
+                        let Ok(public_request) = public_request.prepare_body_for_send() else {
+                            return;
+                        };
+                        canonical_prepared = public_request.body_bytes();
+                        canonical_prepared.as_ref()
+                    };
+                    observer.observe_http(HttpRequestObservation {
+                        uncompressed_json: canonical.as_bytes(),
+                        prepared_body,
+                        endpoint: self.endpoint,
+                        compression,
+                        identity: SafeTransportIdentity::from_http_headers(&prepared.headers),
+                    });
                 },
             )
             .await?;

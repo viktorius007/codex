@@ -179,6 +179,8 @@ pub enum ContinuationDropReason {
     InputPrefixMismatch,
     /// The previous response carried no response identity.
     EmptyPreviousResponseId,
+    /// Guardian replay requires a full request to carry the deferred tool schema.
+    GuardianReplay,
 }
 
 /// Byte-offset localization of a first difference between two serializations.
@@ -241,9 +243,9 @@ pub struct WireRequest<'a> {
     pub body: &'a [u8],
 }
 
-/// Exact wire bytes plus the bounded transport facts that shaped the send.
+/// Encoded request bytes plus the bounded transport facts that shaped the send.
 pub struct TransportRequest<'a> {
-    /// The exact serialized bytes sent by the transport.
+    /// Prepared bytes excluding any private connector results.
     pub body: &'a [u8],
     /// Transport-specific, privacy-safe metadata observed at the send boundary.
     pub transport: TransportMetadata<'a>,

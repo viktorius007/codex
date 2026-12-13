@@ -18,15 +18,24 @@ use codex_cache_diagnostics::AttemptContext;
 use codex_cache_diagnostics::Collector;
 use codex_cache_diagnostics::CompletedOutcome;
 use codex_cache_diagnostics::CompressionKind;
+use codex_cache_diagnostics::ContinuationDecision;
+use codex_cache_diagnostics::ContinuationDivergence;
+use codex_cache_diagnostics::ContinuationDropReason;
+use codex_cache_diagnostics::ContinuationReport;
+use codex_cache_diagnostics::ContinuationTransport;
+use codex_cache_diagnostics::DivergenceScope;
 use codex_cache_diagnostics::EndpointKind;
 use codex_cache_diagnostics::RequestKind;
 use codex_cache_diagnostics::TerminalOutcome;
 use codex_cache_diagnostics::TokenUsage;
+use codex_cache_diagnostics::ToolProvenance;
 use codex_cache_diagnostics::TransportIdentity;
 use codex_cache_diagnostics::TransportMetadata;
 use codex_cache_diagnostics::TransportRequest;
+use codex_protocol::models::ResponseItem;
 use codex_protocol::protocol::TokenUsage as ProtocolTokenUsage;
 
+use crate::client_common::Prompt;
 use crate::responses_metadata::CodexResponsesMetadata;
 use crate::responses_metadata::CodexResponsesRequestKind;
 
@@ -198,6 +207,58 @@ impl ResponsesRequestObserver for CacheDiagnosticAttempt {
             },
         });
     }
+}
+
+pub(crate) fn record_prompt_tool_provenance(attempt: &CacheDiagnosticAttempt, prompt: &Prompt) {
+    if let Some(provenance) = &prompt.tool_build_provenance {
+        attempt.record_tool_provenance(ToolProvenance {
+            model_preset_count: provenance.model_preset_count,
+            model_catalog_lock_contention_fallback: provenance
+                .model_catalog_lock_contention_fallback,
+            model_catalog_identity: provenance
+                .model_catalog_identity
+                .as_deref()
+                .map(str::as_bytes),
+            role_file_read_failures: provenance.role_file_read_failures,
+        });
+    }
+}
+
+pub(crate) fn websocket_continuation_report(
+    drop_reason: Option<ContinuationDropReason>,
+) -> ContinuationReport {
+    ContinuationReport {
+        transport: ContinuationTransport::Websocket,
+        decision: if drop_reason.is_some() {
+            ContinuationDecision::Full
+        } else {
+            ContinuationDecision::Incremental
+        },
+        drop_reason,
+        first_mismatched_property: None,
+        first_mismatched_input_index: None,
+        divergence: None,
+    }
+}
+
+/// Localizes the first differing byte between two serialized input items.
+pub(crate) fn input_item_divergence(
+    previous: &ResponseItem,
+    current: &ResponseItem,
+) -> Option<ContinuationDivergence> {
+    let previous = serde_json::to_vec(previous).ok()?;
+    let current = serde_json::to_vec(current).ok()?;
+    let byte_offset = previous
+        .iter()
+        .zip(&current)
+        .position(|(previous_byte, current_byte)| previous_byte != current_byte)
+        .unwrap_or_else(|| previous.len().min(current.len()));
+    Some(ContinuationDivergence {
+        scope: DivergenceScope::InputItem,
+        byte_offset,
+        previous_bytes: previous.len(),
+        current_bytes: current.len(),
+    })
 }
 
 fn request_kind(kind: Option<CodexResponsesRequestKind>) -> RequestKind {

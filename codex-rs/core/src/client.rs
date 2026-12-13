@@ -63,7 +63,9 @@ use codex_api::RequestTelemetry;
 use codex_api::ResponseCreateWsRequest;
 use codex_api::ResponsesApiRequest;
 use codex_api::ResponsesClient as ApiResponsesClient;
+use codex_api::ResponsesEndpoint;
 use codex_api::ResponsesOptions as ApiResponsesOptions;
+use codex_api::ResponsesRequestObserver;
 use codex_api::ResponsesWebsocketClient as ApiWebSocketResponsesClient;
 use codex_api::ResponsesWebsocketConnection as ApiWebSocketConnection;
 use codex_api::ResponsesWsRequest;
@@ -130,6 +132,12 @@ use tracing::warn;
 use crate::attestation::AttestationContext;
 use crate::attestation::AttestationProvider;
 use crate::attestation::X_OAI_ATTESTATION_HEADER;
+use crate::cache_diagnostics::CacheDiagnosticAttempt;
+use crate::cache_diagnostics::CacheDiagnosticAttemptSequencer;
+use crate::cache_diagnostics::CacheDiagnostics;
+use crate::cache_diagnostics::input_item_divergence;
+use crate::cache_diagnostics::record_prompt_tool_provenance;
+use crate::cache_diagnostics::websocket_continuation_report;
 use crate::client_common::Prompt;
 use crate::client_common::ResponseEvent;
 use crate::client_common::ResponseStream;
@@ -386,6 +394,7 @@ pub struct ModelClient {
     request_contributors: Vec<Arc<dyn codex_extension_api::ModelRequestContributor>>,
     budget_policy: Option<crate::rollout_budget::ThreadBudgetPolicy>,
     executed_tool_calls: Option<ExecutedToolCalls>,
+    cache_diagnostics: Option<CacheDiagnostics>,
     // Resolved once when the session is created, like other session feature flags.
     api_key_cyber_access_programs: cyber_access_program::ApiKeyCyberAccessPrograms,
     required_cyber_access_programs: Option<Arc<cyber_access_program::RequiredCyberAccessPrograms>>,
@@ -439,6 +448,23 @@ struct WebsocketContinuation {
     response_id: String,
     items: Vec<ResponseItem>,
     from_untraced_warmup: bool,
+}
+
+struct ContinuationDrop {
+    failure: NonIncrementalReason,
+    report: codex_cache_diagnostics::ContinuationReport,
+}
+
+impl ContinuationDrop {
+    fn new(
+        failure: NonIncrementalReason,
+        reason: codex_cache_diagnostics::ContinuationDropReason,
+    ) -> Self {
+        Self {
+            failure,
+            report: websocket_continuation_report(Some(reason)),
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -758,6 +784,7 @@ impl ModelClient {
             request_contributors,
             budget_policy: None,
             executed_tool_calls: None,
+            cache_diagnostics: None,
             api_key_cyber_access_programs:
                 cyber_access_program::ApiKeyCyberAccessPrograms::UnsupportedProvider,
             required_cyber_access_programs: None,
@@ -766,6 +793,12 @@ impl ModelClient {
 
     pub(crate) fn with_executed_tool_calls(mut self, recorder: ExecutedToolCalls) -> Self {
         self.executed_tool_calls = Some(recorder);
+        self
+    }
+
+    /// Records private request fingerprints under Codex home when local storage is available.
+    pub fn with_cache_diagnostics(mut self, codex_home: &std::path::Path) -> Self {
+        self.cache_diagnostics = CacheDiagnostics::open(codex_home);
         self
     }
 
@@ -1770,6 +1803,7 @@ impl ModelClient {
                 with_default_stream_exclusions(api_provider),
                 api_auth,
             )
+            .with_endpoint(responses_endpoint(responses_headers))
             .connect(
                 http_client_factory,
                 headers,
@@ -1969,30 +2003,63 @@ impl ModelClientSession {
         &self,
         request: &ResponsesApiRequest,
         last_response: &LastResponse,
-    ) -> std::result::Result<Vec<ResponseItem>, NonIncrementalReason> {
+    ) -> std::result::Result<Vec<ResponseItem>, ContinuationDrop> {
+        use codex_cache_diagnostics::ContinuationDropReason;
         let previous_request = self
             .websocket_session
             .last_request
             .as_ref()
-            .ok_or(NonIncrementalReason::NoPreviousRequest)?;
+            .ok_or_else(|| {
+                ContinuationDrop::new(
+                    NonIncrementalReason::NoPreviousRequest,
+                    ContinuationDropReason::NoPreviousRequest,
+                )
+            })?;
         if let Some(reason) = responses_request_properties_mismatch(previous_request, request) {
-            return Err(NonIncrementalReason::RequestPropertyChanged { reason });
+            let mut drop = ContinuationDrop::new(
+                NonIncrementalReason::RequestPropertyChanged { reason },
+                ContinuationDropReason::PropertiesMismatch,
+            );
+            drop.report.first_mismatched_property =
+                Some(reason.strip_suffix("_changed").unwrap_or(reason));
+            return Err(drop);
         }
 
         let response_items = &last_response.items_added;
+        let input_shorter = request.input.len()
+            < previous_request
+                .input
+                .len()
+                .saturating_add(response_items.len());
         let previous_items = previous_request.input.iter().chain(response_items);
         let mut current_items = request.input.iter();
-        for previous in previous_items {
+        for (index, previous) in previous_items.enumerate() {
             let Some(current) = current_items.next() else {
-                return Err(NonIncrementalReason::InputShortened {
-                    previous: previous.item_type(),
-                });
+                return Err(ContinuationDrop::new(
+                    NonIncrementalReason::InputShortened {
+                        previous: previous.item_type(),
+                    },
+                    ContinuationDropReason::InputShorterThanPrevious,
+                ));
             };
             if !response_items_equal_ignoring_internal_metadata(previous, current) {
-                return Err(NonIncrementalReason::InputMismatch {
+                let failure = NonIncrementalReason::InputMismatch {
                     previous: previous.item_type(),
                     current: current.item_type(),
-                });
+                };
+                if input_shorter {
+                    return Err(ContinuationDrop::new(
+                        failure,
+                        ContinuationDropReason::InputShorterThanPrevious,
+                    ));
+                }
+                let mut drop =
+                    ContinuationDrop::new(failure, ContinuationDropReason::InputPrefixMismatch);
+                drop.report.first_mismatched_input_index = Some(index);
+                if self.client.cache_diagnostics.is_some() {
+                    drop.report.divergence = input_item_divergence(previous, current);
+                }
+                return Err(drop);
             }
         }
         Ok(current_items.cloned().collect())
@@ -2011,14 +2078,21 @@ impl ModelClientSession {
     fn prepare_websocket_request(
         &mut self,
         request: &ResponsesApiRequest,
-    ) -> std::result::Result<WebsocketContinuation, NonIncrementalReason> {
-        let last_response = self
-            .get_last_response()
-            .ok_or(NonIncrementalReason::NoPreviousResponse)?;
+    ) -> std::result::Result<WebsocketContinuation, ContinuationDrop> {
+        use codex_cache_diagnostics::ContinuationDropReason;
+        let last_response = self.get_last_response().ok_or_else(|| {
+            ContinuationDrop::new(
+                NonIncrementalReason::NoPreviousResponse,
+                ContinuationDropReason::NoPreviousResponse,
+            )
+        })?;
         let items = self.get_incremental_items(request, &last_response)?;
 
         if last_response.response_id.is_empty() {
-            return Err(NonIncrementalReason::NoPreviousResponseId);
+            return Err(ContinuationDrop::new(
+                NonIncrementalReason::NoPreviousResponseId,
+                ContinuationDropReason::EmptyPreviousResponseId,
+            ));
         }
 
         Ok(WebsocketContinuation {
@@ -2287,6 +2361,7 @@ impl ResponsesHttpExecutor<'_> {
         sampling: SamplingOptions,
         responses_metadata: &CodexResponsesMetadata,
         inference_trace: &InferenceTraceContext,
+        diagnostic_attempts: &CacheDiagnosticAttemptSequencer,
     ) -> Result<OpenedModelResponse> {
         let auth_manager = self.client.state.provider.auth_manager();
         let mut auth_recovery = auth_manager
@@ -2433,12 +2508,28 @@ impl ResponsesHttpExecutor<'_> {
                 }
                 request.input = input;
             }
-            let client = ApiResponsesClient::new(
+            let cache_diagnostic_attempt =
+                self.client.cache_diagnostics.as_ref().map(|diagnostics| {
+                    let attempt = diagnostics.start_responses_attempt(
+                        responses_metadata,
+                        &request,
+                        &prompt.base_instructions.text,
+                        diagnostic_attempts.next(),
+                        /*previous_response_id*/ None,
+                    );
+                    record_prompt_tool_provenance(&attempt, prompt);
+                    attempt
+                });
+            let mut client = ApiResponsesClient::new(
                 transport,
                 with_default_stream_exclusions(client_setup.api_provider),
                 client_setup.api_auth,
             )
+            .with_endpoint(responses_endpoint(&options.extra_headers))
             .with_telemetry(Some(request_telemetry), Some(sse_telemetry));
+            if let Some(attempt) = &cache_diagnostic_attempt {
+                client = client.with_request_observer(attempt.clone());
+            }
             options.tool_results = self.client.sampling_result_bodies(
                 responses_metadata,
                 result_body_destination.as_ref(),
@@ -2468,6 +2559,7 @@ impl ResponsesHttpExecutor<'_> {
                         interceptors,
                         continuation: None,
                         http_completed,
+                        cache_diagnostic_attempt,
                     });
                 }
                 Err(ApiError::Transport(unauthorized_transport))
@@ -2477,6 +2569,9 @@ impl ResponsesHttpExecutor<'_> {
                         .provider
                         .is_recoverable_auth_error(&unauthorized_transport) =>
                 {
+                    if let Some(attempt) = &cache_diagnostic_attempt {
+                        attempt.failed();
+                    }
                     let response_debug_context =
                         extract_response_debug_context(&unauthorized_transport);
                     inference_trace_attempt.record_failed(
@@ -2499,6 +2594,9 @@ impl ResponsesHttpExecutor<'_> {
                     continue;
                 }
                 Err(err) => {
+                    if let Some(attempt) = &cache_diagnostic_attempt {
+                        attempt.failed();
+                    }
                     let response_debug_context =
                         extract_response_debug_context_from_api_error(&err);
                     let err = self.client.state.provider.map_api_error(err);
@@ -2540,6 +2638,7 @@ impl ModelClientSession {
         warmup: bool,
         request_trace: Option<W3cTraceContext>,
         inference_trace: &InferenceTraceContext,
+        diagnostic_attempts: &CacheDiagnosticAttemptSequencer,
     ) -> Result<WebsocketStreamOutcome> {
         let after_prewarm = !warmup && self.websocket_session.last_response_from_untraced_warmup;
         let provider = Arc::clone(&self.client.state.provider);
@@ -2699,21 +2798,29 @@ impl ModelClientSession {
             if let Some(turn_state) = self.turn_state.token.get() {
                 client_metadata.insert(X_CODEX_TURN_STATE_HEADER.to_string(), turn_state.clone());
             }
-            let (continuation, mode, reason, previous_item_type, current_item_type) =
+            let (continuation, mode, reason, previous_item_type, current_item_type, report) =
                 match self.prepare_websocket_request(&request) {
                     // Responses validates deferred tools against the current frame.
                     // A delta can omit the additional_tools item that permits replay.
-                    Ok(_) if responses_metadata.guardian_replay_tool.is_some() => {
-                        (None, "full", "guardian_replay", "none", "none")
-                    }
+                    Ok(_) if responses_metadata.guardian_replay_tool.is_some() => (
+                        None,
+                        "full",
+                        "guardian_replay",
+                        "none",
+                        "none",
+                        websocket_continuation_report(Some(
+                            codex_cache_diagnostics::ContinuationDropReason::GuardianReplay,
+                        )),
+                    ),
                     Ok(continuation) => (
                         Some(continuation),
                         "incremental",
                         "incremental",
                         "none",
                         "none",
+                        websocket_continuation_report(/*drop_reason*/ None),
                     ),
-                    Err(failure) => {
+                    Err(ContinuationDrop { failure, report }) => {
                         let reason = self
                             .websocket_session
                             .continuation_reset_reason
@@ -2730,7 +2837,14 @@ impl ModelClientSession {
                             reason,
                             previous_item_type, current_item_type, "non-incremental request"
                         );
-                        (None, "full", reason, previous_item_type, current_item_type)
+                        (
+                            None,
+                            "full",
+                            reason,
+                            previous_item_type,
+                            current_item_type,
+                            report,
+                        )
                     }
                 };
             let previous_response_id_from_untraced_warmup = continuation
@@ -2857,11 +2971,39 @@ impl ModelClientSession {
                 result_body_destination.as_ref(),
                 payload.input,
             );
+            let cache_diagnostic_attempt =
+                self.client.cache_diagnostics.as_ref().map(|diagnostics| {
+                    let retry_ordinal = diagnostic_attempts.next();
+                    let attempt = if warmup {
+                        diagnostics.start_warmup_attempt(
+                            responses_metadata,
+                            &request,
+                            &prompt.base_instructions.text,
+                            retry_ordinal,
+                            payload.previous_response_id.as_deref(),
+                        )
+                    } else {
+                        diagnostics.start_responses_attempt(
+                            responses_metadata,
+                            &request,
+                            &prompt.base_instructions.text,
+                            retry_ordinal,
+                            payload.previous_response_id.as_deref(),
+                        )
+                    };
+                    attempt.record_continuation(report);
+                    record_prompt_tool_provenance(&attempt, prompt);
+                    attempt
+                });
+            let observer = cache_diagnostic_attempt
+                .as_ref()
+                .map(|attempt| Arc::clone(attempt) as Arc<dyn ResponsesRequestObserver>);
             let stream_result = websocket_connection
-                .stream_request_with_observer(
+                .stream_request_with_observers(
                     ws_request,
                     self.websocket_session.connection_reused(),
                     Some(Arc::clone(&self.turn_state.token)),
+                    observer,
                     |wire| {
                         inference_trace_attempt.record_started(
                             wire.clone(),
@@ -2899,6 +3041,9 @@ impl ModelClientSession {
             self.websocket_session.last_request = Some(request);
             self.websocket_session.last_response_from_untraced_warmup = warmup;
             let stream_result = stream_result.map_err(|err| {
+                if let Some(attempt) = &cache_diagnostic_attempt {
+                    attempt.failed();
+                }
                 let response_debug_context = extract_response_debug_context_from_api_error(&err);
                 let err = self.client.state.provider.map_api_error(err);
                 inference_trace_attempt.record_failed(
@@ -2918,6 +3063,7 @@ impl ModelClientSession {
                 interceptors,
                 continuation: Some(last_response_tx),
                 http_completed: None,
+                cache_diagnostic_attempt,
             };
             self.websocket_session.last_response_rx = Some(last_response_rx);
             return Ok(WebsocketStreamOutcome::Stream(Box::new(stream)));
@@ -2989,6 +3135,7 @@ impl ModelClientSession {
         }
 
         let disabled_trace = InferenceTraceContext::disabled();
+        let diagnostic_attempts = CacheDiagnosticAttemptSequencer::default();
         match self
             .stream_responses_websocket(
                 prompt,
@@ -3003,6 +3150,7 @@ impl ModelClientSession {
                 /*warmup*/ true,
                 current_span_w3c_trace_context(),
                 &disabled_trace,
+                &diagnostic_attempts,
             )
             .await
         {
@@ -3047,6 +3195,7 @@ impl ModelClientSession {
         responses_metadata: &CodexResponsesMetadata,
         inference_trace: &InferenceTraceContext,
     ) -> Result<ResponseStream> {
+        let diagnostic_attempts = CacheDiagnosticAttemptSequencer::default();
         self.open_model_response(
             prompt,
             model_info,
@@ -3058,6 +3207,7 @@ impl ModelClientSession {
             },
             responses_metadata,
             inference_trace,
+            &diagnostic_attempts,
         )
         .await?
         .into_raw_stream()
@@ -3071,6 +3221,7 @@ impl ModelClientSession {
         sampling: SamplingOptions,
         responses_metadata: &CodexResponsesMetadata,
         inference_trace: &InferenceTraceContext,
+        diagnostic_attempts: &CacheDiagnosticAttemptSequencer,
     ) -> Result<OpenedModelResponse> {
         let wire_api = self.client.state.provider.info().wire_api;
         match wire_api {
@@ -3091,6 +3242,7 @@ impl ModelClientSession {
                             /*warmup*/ false,
                             request_trace,
                             inference_trace,
+                            diagnostic_attempts,
                         )
                         .await?
                     {
@@ -3110,6 +3262,7 @@ impl ModelClientSession {
                         sampling,
                         responses_metadata,
                         inference_trace,
+                        diagnostic_attempts,
                     )
                     .await
             }
@@ -3213,6 +3366,14 @@ fn is_guardian_reviewer(responses_headers: &ApiHeaderMap) -> bool {
         .is_some_and(|value| value == "reviewer")
 }
 
+fn responses_endpoint(headers: &ApiHeaderMap) -> ResponsesEndpoint {
+    if is_guardian_reviewer(headers) {
+        ResponsesEndpoint::Guardian
+    } else {
+        ResponsesEndpoint::Responses
+    }
+}
+
 fn add_responses_installation_id(
     headers: &mut ApiHeaderMap,
     provider: &ApiProvider,
@@ -3305,6 +3466,7 @@ pub(crate) struct OpenedModelResponse {
     interceptors: Vec<Box<dyn codex_extension_api::ModelResponseInterceptor>>,
     continuation: Option<oneshot::Sender<LastResponse>>,
     http_completed: Option<oneshot::Sender<()>>,
+    cache_diagnostic_attempt: Option<Arc<CacheDiagnosticAttempt>>,
 }
 
 impl OpenedModelResponse {
@@ -3354,7 +3516,25 @@ impl OpenedModelResponse {
         } else {
             provider_stream
         };
-        let events = crate::model_request::intercept_stream(provider_stream, self.interceptors);
+        let mut events = crate::model_request::intercept_stream(provider_stream, self.interceptors);
+        let cache_diagnostic_attempt = self.cache_diagnostic_attempt;
+        let events = futures::stream::poll_fn(move |context| {
+            let event = events.as_mut().poll_next(context);
+            if let std::task::Poll::Ready(event) = &event
+                && let Some(attempt) = &cache_diagnostic_attempt
+            {
+                match event {
+                    Some(Ok(ResponseEvent::Completed {
+                        response_id,
+                        token_usage,
+                        ..
+                    })) => attempt.completed(response_id, token_usage.as_ref()),
+                    Some(Err(_)) | None => attempt.failed(),
+                    Some(Ok(_)) => {}
+                }
+            }
+            event
+        });
         let mut stream = map_response_events(
             request_id,
             events,

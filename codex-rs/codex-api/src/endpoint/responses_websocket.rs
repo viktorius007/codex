@@ -15,6 +15,11 @@ use crate::engine_timing::ResponseEngineTimingTracker;
 use crate::error::ApiError;
 use crate::provider::Provider;
 use crate::rate_limits::parse_rate_limit_event;
+use crate::request_observer::PendingWebsocketObservation;
+use crate::request_observer::ResponsesEndpoint;
+use crate::request_observer::ResponsesRequestObserver;
+use crate::request_observer::WS_REQUEST_HEADER_RESPONSES_LITE_CLIENT_METADATA_KEY;
+use crate::request_observer::WebsocketObservationState;
 use crate::responses_headers::json_headers_to_http_headers;
 use crate::safety_buffering::treatment_from_headers;
 use crate::sse::ResponsesStreamEvent;
@@ -83,6 +88,7 @@ struct WsStream {
 struct WsRequestText {
     text: Utf8Bytes,
     private: bool,
+    observation: Option<PendingWebsocketObservation>,
 }
 
 struct WsCommand {
@@ -261,7 +267,12 @@ where
         error
     }
 
-    async fn send_frames(&mut self, text: Utf8Bytes, deadline: Instant) -> WsSendOutcome {
+    async fn send_frames(
+        &mut self,
+        text: Utf8Bytes,
+        deadline: Instant,
+        mut observation: Option<PendingWebsocketObservation>,
+    ) -> WsSendOutcome {
         // Limit how far we read ahead of the response consumer during a send.
         self.read_budget = Some(UPLOAD_READ_AHEAD_BYTES);
         let mut started = false;
@@ -275,6 +286,9 @@ where
                     // Even an I/O failure can follow a partially written frame header.
                     let result = socket.start_send_unpin(frame);
                     started |= matches!(result, Ok(()) | Err(WsError::Io(_)));
+                    if started && let Some(observation) = observation.take() {
+                        observation.observe();
+                    }
                     result?;
                 }
                 socket.poll_flush_unpin(cx)
@@ -312,7 +326,7 @@ where
                     break;
                 }
             };
-            let send = self.send_frames(request.text, deadline);
+            let send = self.send_frames(request.text, deadline, request.observation);
             // Tungstenite traces frame payloads from inside this future.
             let outcome = if request.private {
                 send.with_subscriber(tracing::Dispatch::none()).await
@@ -472,6 +486,8 @@ pub struct ResponsesWebsocketConnection {
     server_model: Option<String>,
     uses_url_host: bool,
     telemetry: Option<Arc<dyn WebsocketTelemetry>>,
+    observation_state: Arc<WebsocketObservationState>,
+    request_observer: Option<Arc<dyn ResponsesRequestObserver>>,
 }
 
 impl std::fmt::Debug for ResponsesWebsocketConnection {
@@ -494,6 +510,8 @@ impl ResponsesWebsocketConnection {
         server_model: Option<String>,
         uses_url_host: bool,
         telemetry: Option<Arc<dyn WebsocketTelemetry>>,
+        observation_state: Arc<WebsocketObservationState>,
+        request_observer: Option<Arc<dyn ResponsesRequestObserver>>,
     ) -> Self {
         let routing_affinity = stream.routing_affinity.take();
         Self {
@@ -504,6 +522,8 @@ impl ResponsesWebsocketConnection {
             uses_url_host,
             telemetry,
             routing_affinity,
+            observation_state,
+            request_observer,
         }
     }
 
@@ -531,17 +551,54 @@ impl ResponsesWebsocketConnection {
     }
 
     /// Gives the observer the serialized request before private tool results are attached.
+    pub async fn stream_request_with_observer(
+        &self,
+        request: ResponsesWsRequest<'_>,
+        connection_reused: bool,
+        turn_state: Option<Arc<OnceLock<String>>>,
+        on_encoded: impl FnOnce(&bytes::Bytes),
+    ) -> Result<ResponseStream, ApiError> {
+        self.stream_request_with_observers(
+            request,
+            connection_reused,
+            turn_state,
+            self.request_observer.clone(),
+            on_encoded,
+        )
+        .await
+    }
+
+    /// Streams one request with an observer scoped to this send.
+    pub async fn stream_request_observed(
+        &self,
+        request: ResponsesWsRequest<'_>,
+        connection_reused: bool,
+        turn_state: Option<Arc<OnceLock<String>>>,
+        observer: Arc<dyn ResponsesRequestObserver>,
+    ) -> Result<ResponseStream, ApiError> {
+        self.stream_request_with_observers(
+            request,
+            connection_reused,
+            turn_state,
+            Some(observer),
+            |_| {},
+        )
+        .await
+    }
+
+    /// Observes both canonical encoding and the actual start of the send.
     #[instrument(
         name = "responses_websocket.stream_request",
         level = "info",
         skip_all,
         fields(transport = "responses_websocket", api.path = "/responses")
     )]
-    pub async fn stream_request_with_observer(
+    pub async fn stream_request_with_observers(
         &self,
         request: ResponsesWsRequest<'_>,
         connection_reused: bool,
         turn_state: Option<Arc<OnceLock<String>>>,
+        observer: Option<Arc<dyn ResponsesRequestObserver>>,
         on_encoded: impl FnOnce(&bytes::Bytes),
     ) -> Result<ResponseStream, ApiError> {
         let (tx_event, rx_event) =
@@ -580,11 +637,24 @@ impl ResponsesWebsocketConnection {
         };
         let request_text = Utf8Bytes::from(request_text);
         on_encoded(request_text.as_ref());
+        let observation = observer.map(|observer| PendingWebsocketObservation {
+            text: Bytes::from(request_text.clone()),
+            observation: Arc::clone(&self.observation_state),
+            observer,
+            responses_lite: client_metadata
+                .and_then(|metadata| {
+                    metadata.get(WS_REQUEST_HEADER_RESPONSES_LITE_CLIENT_METADATA_KEY)
+                })
+                .cloned(),
+            previous_response_id: ws_request.previous_response_id.clone(),
+            connection_reused,
+        });
         let enriched = with_tool_results(request_text.as_str(), &ws_request.tool_results);
         let private = enriched.is_some();
         let request_text = WsRequestText {
             private,
             text: enriched.map(Utf8Bytes::from).unwrap_or(request_text),
+            observation,
         };
 
         let current_span = Span::current();
@@ -725,12 +795,31 @@ mod connector;
 pub struct ResponsesWebsocketClient {
     provider: Provider,
     auth: SharedAuthProvider,
+    endpoint: ResponsesEndpoint,
+    request_observer: Option<Arc<dyn ResponsesRequestObserver>>,
 }
 
 impl ResponsesWebsocketClient {
     /// Creates a Responses WebSocket client for an already-resolved provider and auth source.
     pub fn new(provider: Provider, auth: SharedAuthProvider) -> Self {
-        Self { provider, auth }
+        Self {
+            provider,
+            auth,
+            endpoint: ResponsesEndpoint::Responses,
+            request_observer: None,
+        }
+    }
+
+    /// Selects the logical route reported to request observers for subsequent connections.
+    pub fn with_endpoint(mut self, endpoint: ResponsesEndpoint) -> Self {
+        self.endpoint = endpoint;
+        self
+    }
+
+    /// Attaches an observer to every connection created by this client.
+    pub fn with_request_observer(mut self, observer: Arc<dyn ResponsesRequestObserver>) -> Self {
+        self.request_observer = Some(observer);
+        self
     }
 
     pub async fn connect(
@@ -1136,6 +1225,7 @@ async fn run_websocket_response_stream(
                         "mode": "discard_partial_items",
                     }).to_string().into(),
                     private: false,
+                    observation: None,
                 };
                 let mut send = ws_stream.queue_request(command, idle_timeout).await?;
                 send_outcome = WsSendOutcome::receive(&mut send).await?;

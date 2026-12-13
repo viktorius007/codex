@@ -122,24 +122,23 @@ impl<T: HttpTransport> EndpointSession<T> {
         skip_all,
         fields(http.method = %method, api.path = path)
     )]
-    pub(crate) async fn stream_encoded_json_with<C, O>(
+    pub(crate) async fn stream_encoded_json_with<C>(
         &self,
         method: Method,
         path: &str,
         extra_headers: HeaderMap,
-        body: EncodedJsonBody,
+        body: Option<EncodedJsonBody>,
         configure: C,
-        observe: O,
+        on_prepared: impl FnOnce(&Request),
     ) -> Result<StreamResponse, ApiError>
     where
         C: Fn(&mut Request),
-        O: FnOnce(&EncodedJsonBody, &Request),
     {
-        let mut request = self.make_request(&method, path, &extra_headers, None);
-        request.body = Some(RequestBody::EncodedJson(body.clone()));
+        let body = body.map(RequestBody::EncodedJson);
+        let mut request = self.make_request(&method, path, &extra_headers, body.as_ref());
         configure(&mut request);
         let request = request.into_prepared().map_err(TransportError::Build)?;
-        observe(&body, &request);
+        on_prepared(&request);
         let make_request = || request.clone();
 
         let stream = run_with_request_telemetry(

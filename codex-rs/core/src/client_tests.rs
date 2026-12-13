@@ -1033,7 +1033,9 @@ fn websocket_incremental_reuse_tracks_raw_result_metadata() -> anyhow::Result<()
             })
             .unwrap();
         session.websocket_session.last_response_rx = Some(receiver);
-        let (continuation, _report) = session.prepare_websocket_request(&current);
+        let continuation = session
+            .prepare_websocket_request(&current)
+            .map_err(|drop| drop.failure);
         assert_eq!(
             continuation.map(|continuation| (
                 continuation.response_id,
@@ -1077,14 +1079,20 @@ fn websocket_continuation_reports_unavailable_response_state() {
     let mut session = client.new_session();
     session.websocket_session.last_request = Some(Arc::new(request.clone()));
     assert_eq!(
-        session.prepare_websocket_request(&request).0.err(),
+        session
+            .prepare_websocket_request(&request)
+            .err()
+            .map(|drop| drop.failure),
         Some(NonIncrementalReason::NoPreviousResponse),
     );
 
     let (sender, receiver) = tokio::sync::oneshot::channel();
     session.websocket_session.last_response_rx = Some(receiver);
     assert_eq!(
-        session.prepare_websocket_request(&request).0.err(),
+        session
+            .prepare_websocket_request(&request)
+            .err()
+            .map(|drop| drop.failure),
         Some(NonIncrementalReason::NoPreviousResponse),
     );
     drop(sender);
@@ -1093,7 +1101,10 @@ fn websocket_continuation_reports_unavailable_response_state() {
     drop(sender);
     session.websocket_session.last_response_rx = Some(receiver);
     assert_eq!(
-        session.prepare_websocket_request(&request).0.err(),
+        session
+            .prepare_websocket_request(&request)
+            .err()
+            .map(|drop| drop.failure),
         Some(NonIncrementalReason::NoPreviousResponse),
     );
 
@@ -1106,7 +1117,10 @@ fn websocket_continuation_reports_unavailable_response_state() {
         .unwrap();
     session.websocket_session.last_response_rx = Some(receiver);
     assert_eq!(
-        session.prepare_websocket_request(&request).0.err(),
+        session
+            .prepare_websocket_request(&request)
+            .err()
+            .map(|drop| drop.failure),
         Some(NonIncrementalReason::NoPreviousResponseId),
     );
 }
@@ -3515,6 +3529,7 @@ async fn intercepted_output_reaches_trace_and_websocket_bookkeeping() -> anyhow:
         interceptors: vec![Box::new(ReplaceOutput)],
         continuation: Some(last_response_tx),
         http_completed: None,
+        cache_diagnostic_attempt: None,
     }
     .into_raw_stream()?;
     let mut delivered = Vec::new();

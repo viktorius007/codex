@@ -31,6 +31,10 @@ use codex_client::StreamResponse;
 use codex_client::TransportError;
 use codex_http_client::HttpClientFactory;
 use codex_http_client::OutboundProxyPolicy;
+use codex_protocol::models::ExecutedToolCall;
+use codex_protocol::models::InternalChatMessageMetadataPassthrough;
+use codex_protocol::models::ResponseItem;
+use codex_protocol::models::ToolResultBody;
 use codex_protocol::protocol::SessionSource;
 use codex_protocol::protocol::SubAgentSource;
 use futures::SinkExt;
@@ -265,6 +269,7 @@ fn api_request() -> ResponsesApiRequest {
         text: None,
         client_metadata: None,
         access_programs: None,
+        request_country: Default::default(),
     }
 }
 
@@ -315,6 +320,7 @@ async fn http_observer_sees_one_exact_prepared_request_before_retry_cloning() ->
                 extra_headers,
                 compression: Compression::Zstd,
                 turn_state: None,
+                tool_results: Vec::new(),
             },
         )
         .await?;
@@ -373,6 +379,66 @@ async fn http_observer_sees_one_exact_prepared_request_before_retry_cloning() ->
         }]
     );
     Ok(())
+}
+
+#[tokio::test]
+async fn http_private_connector_results_are_excluded_from_compressed_observations() -> Result<()> {
+    let (request, result) = connector_request()?;
+    let transport = RetryRecordingTransport::default();
+    let observer = Arc::new(RecordingObserver::default());
+    let client = ResponsesClient::new(
+        transport.clone(),
+        provider("https://example.com/v1".to_string()),
+        Arc::new(StaticAuth),
+    )
+    .with_request_observer(observer.clone());
+    let options = || ResponsesOptions {
+        compression: Compression::Zstd,
+        ..Default::default()
+    };
+
+    client.stream_request(request.clone(), options()).await?;
+    let public = transport.take_requests();
+    let public_observations = observer.take_http();
+
+    let mut private_options = options();
+    private_options.tool_results = vec![(0, 0, result)];
+    client.stream_request(request, private_options).await?;
+    let private = transport.take_requests();
+
+    assert_eq!(private.len(), 1);
+    assert_ne!(body_bytes(&private[0]), body_bytes(&public[0]));
+    assert_eq!(observer.take_http(), public_observations);
+    assert_eq!(public_observations.len(), 1);
+    assert_eq!(public_observations[0].prepared_body, body_bytes(&public[0]));
+    Ok(())
+}
+
+const PRIVATE_RESULT: &str = "private connector result marker";
+const PRIVATE_CALL_ID: &str = "private connector call marker";
+
+fn connector_request() -> Result<(ResponsesApiRequest, Arc<ToolResultBody>)> {
+    let mut request = api_request();
+    let ResponseItem::Message {
+        internal_chat_message_metadata_passthrough,
+        ..
+    } = &mut request.input[0]
+    else {
+        panic!("observer fixture must contain a message");
+    };
+    *internal_chat_message_metadata_passthrough = Some(InternalChatMessageMetadataPassthrough {
+        executed_tool_calls: Some(vec![ExecutedToolCall::new(
+            "fixture".to_string(),
+            json!({}),
+        )]),
+        ..Default::default()
+    });
+    let result = serde_json::from_value(json!({
+        "content": [{"type": "text", "text": PRIVATE_RESULT}],
+    }))?;
+    let mut result = ToolResultBody::from_mcp_result(&result).expect("private fixture result");
+    result.set_nested_call_id(PRIVATE_CALL_ID);
+    Ok((request, Arc::new(result)))
 }
 
 async fn spawn_websocket_server() -> (
@@ -640,5 +706,67 @@ async fn websocket_observers_are_send_scoped_and_ignore_interrupt_frames() -> Re
             incremental: true,
         }]
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn websocket_private_connector_results_are_excluded_from_both_observers() -> Result<()> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.expect("accept WebSocket client");
+        let mut websocket = tokio_tungstenite::accept_async(stream)
+            .await
+            .expect("complete WebSocket handshake");
+        let sent = websocket
+            .next()
+            .await
+            .expect("receive request")
+            .expect("valid request")
+            .into_text()
+            .expect("text request");
+        websocket
+            .send(Message::Text(
+                r#"{"type":"response.completed","response":{"id":"private-fixture-response"}}"#
+                    .into(),
+            ))
+            .await
+            .expect("send response.completed");
+        sent
+    });
+    let (request, result) = connector_request()?;
+    let observer = Arc::new(RecordingObserver::default());
+    let connection =
+        ResponsesWebsocketClient::new(provider(format!("http://{address}")), Arc::new(StaticAuth))
+            .connect(
+                &HttpClientFactory::new(OutboundProxyPolicy::ReqwestDefault),
+                HeaderMap::new(),
+                HeaderMap::new(),
+                /*turn_state*/ None,
+                /*telemetry*/ None,
+            )
+            .await?;
+    let mut payload = ResponseCreateWsRequest::from(&request);
+    payload.tool_results = vec![(0, 0, result)];
+    let mut encoded = Bytes::new();
+    let stream = connection
+        .stream_request_with_observers(
+            ResponsesWsRequest::ResponseCreate(payload),
+            /*connection_reused*/ false,
+            /*turn_state*/ None,
+            Some(observer.clone()),
+            |wire| encoded = wire.clone(),
+        )
+        .await?;
+    drain_completed(stream).await?;
+    let sent = server.await?;
+    let observed = observer.take_websocket();
+    assert_eq!(observed.len(), 1);
+    assert_eq!(observed[0].wire_json, encoded.as_ref());
+    let canonical = std::str::from_utf8(&encoded)?;
+    for marker in [PRIVATE_RESULT, PRIVATE_CALL_ID] {
+        assert!(sent.contains(marker));
+        assert!(!canonical.contains(marker));
+    }
     Ok(())
 }
