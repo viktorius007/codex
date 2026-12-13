@@ -390,12 +390,12 @@ async fn fresh_subagent_reuses_root_cache_prefix_until_its_role_boundary() -> Re
             "root": {
                 "type": "message",
                 "role": "developer",
-                "content": [{"type": "input_text", "text": ROOT_ROLE_HINT}],
+                "content": [{"type": "input_text", "text": format!("<multi_agent_role>{ROOT_ROLE_HINT}</multi_agent_role>")}],
             },
             "child": {
                 "type": "message",
                 "role": "developer",
-                "content": [{"type": "input_text", "text": CHILD_ROLE_HINT}],
+                "content": [{"type": "input_text", "text": format!("<multi_agent_role>{CHILD_ROLE_HINT}</multi_agent_role>")}],
             },
         }),
         "the first unequal items should be the configured root/child role boundaries"
