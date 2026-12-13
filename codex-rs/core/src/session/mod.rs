@@ -2021,8 +2021,10 @@ impl Session {
             InitialHistory::Resumed(resumed_history) => {
                 let turn_context = self.new_default_turn().await;
                 let rollout_items = resumed_history.history;
-                self.state.lock().await.last_tool_catalog_digest =
-                    rollout_items.iter().rev().find_map(|item| match item.event_msg() {
+                self.state.lock().await.last_tool_catalog_digest = rollout_items
+                    .iter()
+                    .rev()
+                    .find_map(|item| match item.event_msg() {
                         Some(EventMsg::ToolCatalogChanged(event)) => {
                             Some(crate::tools::router::ToolCatalogDigest {
                                 catalog: event.current_digest.clone(),
