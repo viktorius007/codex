@@ -896,3 +896,5 @@ Codex supports running connected app-server and exec-server on different operati
 - [Failure causal shell-tmp.log](research/failure-causal/shell-tmp.log) — Preserves focused replay commands, observations, diagnostic controls or verification evidence.
 
 - [Stable 0.170.0 repairs](research/stable-0.170.0-repairs.md) — Records the four local.15 repairs, the remaining /dev/fd limit, full-suite results and installation.
+
+- [Stable 0.177.4 update](research/stable-0.177.4-sync.md) — Records patch decisions, Linux setup, validation, installation, and rollback for local.16.
