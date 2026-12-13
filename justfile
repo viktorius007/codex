@@ -42,12 +42,16 @@ code-mode-host *args:
 assemble-codex-package *args:
     {{ python }} {{ justfile_directory() }}/scripts/build_codex_package.py {args}
 
-# Build the local CLI package; installing it machine-wide needs sudo and is printed as the next step.
+# Build the local CLI package and print the installation command.
 [no-cd]
 install-local-package:
     {{ python }} {{ justfile_directory() }}/scripts/build_codex_package.py --package-dir {{ justfile_directory() }}/codex-rs/target/local-package --target {{ rusty_v8_target }} --cargo-profile dev-small --force
-    @echo 'Install machine-wide with: sudo -H sh {{ justfile_directory() }}/scripts/install/install_local_package.sh {{ justfile_directory() }}/codex-rs/target/local-package /usr/local/lib/codex-local /usr/local/bin'
-    @echo 'Then, in each macOS account: codex app-server daemon update --from-cli --yes'
+    @if [ "$(uname -s)" = Darwin ]; then \
+        echo 'Install machine-wide with: sudo -H sh {{ justfile_directory() }}/scripts/install/install_local_package.sh {{ justfile_directory() }}/codex-rs/target/local-package /usr/local/lib/codex-local /usr/local/bin'; \
+        echo 'Then, in each macOS account: codex app-server daemon update --from-cli --yes'; \
+    else \
+        echo 'Install for this Linux user with: sh {{ justfile_directory() }}/scripts/install/install_local_package.sh {{ justfile_directory() }}/codex-rs/target/local-package'; \
+    fi
 
 # Build the CLI and run the app-server test client
 app-server-test-client *args:
