@@ -1,21 +1,28 @@
 use super::LocalAgentControl;
 use crate::StartThreadOptions;
 use crate::ThreadManager;
+use crate::agent::api::AgentControl;
 use crate::agent::types::AgentMetadata;
+use crate::agent_communication::AgentCommunicationContext;
+use crate::agent_communication::AgentCommunicationKind;
 use crate::codex_thread::CodexThread;
 use crate::config::Config;
 use crate::config::test_config;
 use crate::rollout::RolloutRecorder;
 use crate::session::SessionSettingsUpdate;
+use codex_extension_api::ExtensionData;
 use codex_features::Feature;
 use codex_login::CodexAuth;
+use codex_protocol::AgentPath;
 use codex_protocol::ThreadId;
 use codex_protocol::protocol::EnvironmentConfigState;
+use codex_protocol::protocol::InterAgentCommunication;
 use codex_protocol::protocol::MultiAgentVersion;
 use codex_protocol::protocol::SessionSource;
 use codex_protocol::protocol::SubAgentSource;
 use codex_protocol::protocol::ThreadSource;
 use codex_protocol::protocol::TurnEnvironmentSelections;
+use pretty_assertions::assert_eq;
 use std::sync::Arc;
 
 struct Fixture {
@@ -102,6 +109,7 @@ async fn spawn_child(
             control.clone(),
             Some(parent),
             /*inherited_exec_policy*/ None,
+            /*spawn_service_tier*/ None,
         )
         .await
         .expect("spawn child fixture");
@@ -309,4 +317,71 @@ async fn result_admission_restores_parent_with_current_loaded_ancestor_authority
             .is_ok(),
         "completed child result releases restored parent"
     );
+}
+
+#[tokio::test]
+async fn terminal_async_result_is_retained_while_recipient_is_unloaded() {
+    let fixture = Fixture::new().await;
+    let recipient = &fixture.parent;
+    let recipient_id = recipient.session.thread_id;
+    recipient.shutdown_and_wait().await.expect("stop recipient");
+    fixture
+        .manager
+        .remove_thread(&recipient_id)
+        .await
+        .expect("unload recipient");
+
+    let pending = fixture.control.watch_mailbox(recipient_id);
+    assert!(
+        !*pending.borrow(),
+        "fixture starts with an empty recipient mailbox"
+    );
+    let communication = InterAgentCommunication::new(
+        AgentPath::try_from("/root/parent/worker").expect("worker path"),
+        AgentPath::try_from("/root/parent").expect("parent path"),
+        Vec::new(),
+        "bounded terminal result".to_owned(),
+        /*trigger_turn*/ false,
+    );
+    let origin = Arc::new(ExtensionData::new("origin-turn"));
+    fixture
+        .control
+        .deliver_async_result(
+            recipient_id,
+            communication.clone(),
+            AgentCommunicationContext::new(
+                AgentCommunicationKind::Result,
+                fixture.child.session.thread_id,
+            ),
+            Arc::clone(&origin),
+        )
+        .await
+        .expect("retain result for known unloaded recipient");
+    assert!(
+        *pending.borrow(),
+        "retained result must notify mailbox subscribers"
+    );
+    assert!(fixture.manager.get_thread(recipient_id).await.is_err());
+
+    let queue = &recipient.session.input_queue;
+    let origins = queue.pending_async_result_origins().await;
+    assert_eq!(origins.len(), 1);
+    assert!(
+        Arc::ptr_eq(&origins[0].1, &origin),
+        "admission gets the originating turn store"
+    );
+    assert!(
+        !*pending.borrow(),
+        "the input queue takes the controller's ownership"
+    );
+    let claimed = queue.claim_async_results(&[origins[0].0]).await;
+    assert_eq!(claimed.len(), 1);
+    assert_eq!(
+        claimed[0].input(),
+        &[crate::session::TurnInput::InterAgentCommunication(
+            communication.into()
+        )]
+    );
+    assert!(queue.pending_async_result_origins().await.is_empty());
+    assert!(queue.claim_async_results(&[origins[0].0]).await.is_empty());
 }

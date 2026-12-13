@@ -212,6 +212,13 @@ impl AgentControl for LocalAgentControl {
         self.runtime.mailboxes.take(agent, |_| true)
     }
 
+    fn take_mailbox_deliveries(
+        &self,
+        agent: ThreadId,
+    ) -> Vec<crate::agent::api::AgentMailboxDelivery> {
+        self.runtime.mailboxes.take_deliveries(agent)
+    }
+
     fn watch_mailbox(&self, agent: ThreadId) -> tokio::sync::watch::Receiver<bool> {
         self.runtime.mailboxes.watch(agent)
     }

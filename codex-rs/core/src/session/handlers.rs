@@ -209,7 +209,10 @@ pub async fn inter_agent_communication(
         )
         .await;
     crate::agent_communication::emit_agent_communication_receive(&sub_id);
-    if trigger_turn && sess.is_interrupted() {
+    if trigger_turn
+        && sess.multi_agent_version() == Some(codex_protocol::protocol::MultiAgentVersion::V2)
+        && sess.is_interrupted()
+    {
         // A new delegated task authorizes execution after a prior interruption.
         sess.agent_status
             .send_replace(codex_protocol::protocol::AgentStatus::Running);
@@ -531,7 +534,7 @@ pub(super) async fn shutdown_session_runtime(sess: &Arc<Session>) {
             })
             .await
     {
-        let pending: Vec<_> = sess
+        let mut pending: Vec<_> = sess
             .input_queue
             .drain_mailbox()
             .await
@@ -539,6 +542,9 @@ pub(super) async fn shutdown_session_runtime(sess: &Arc<Session>) {
             .map(|mail| mail.communication)
             .filter(crate::PendingAgentMessage::awaits_result_write)
             .collect();
+        if runtime.suspension_root().is_some() {
+            pending.extend(sess.input_queue.drain_async_results_for_suspension().await);
+        }
         if !pending.is_empty() && sess.live_thread().is_some() {
             let turn_id = {
                 let state = sess.state.lock().await;

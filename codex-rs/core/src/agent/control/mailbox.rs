@@ -1,8 +1,11 @@
-//! Retains queue-only mail while local sessions are unloaded.
+//! Retains communications and asynchronous results while local sessions are unloaded.
 //! Eviction transfers mail before releasing the recipient's residency guard.
 
 use crate::PendingAgentMessage;
+use crate::agent::api::AgentMailboxDelivery;
+use crate::agent::api::AgentMailboxPayload;
 use crate::agent_communication::PENDING_MAILBOX_MESSAGES;
+use crate::session::TurnInput;
 use codex_diagnostics::GaugeGuard;
 use codex_protocol::ThreadId;
 use codex_protocol::error::CodexErr;
@@ -28,7 +31,7 @@ struct Mailbox {
 
 struct StoredMail {
     id: Option<String>,
-    communication: PendingAgentMessage,
+    delivery: AgentMailboxDelivery,
     _diagnostics_guard: GaugeGuard,
 }
 
@@ -39,21 +42,44 @@ impl Mailboxes {
         id: Option<String>,
         messages: Vec<PendingAgentMessage>,
     ) -> Result<()> {
+        self.enqueue_deliveries(
+            agent,
+            id,
+            messages
+                .into_iter()
+                .map(|communication| {
+                    AgentMailboxDelivery::communication(
+                        communication,
+                        Default::default(),
+                        None,
+                        Vec::new(),
+                    )
+                })
+                .collect(),
+        )
+    }
+
+    pub(super) fn enqueue_deliveries(
+        &self,
+        agent: ThreadId,
+        id: Option<String>,
+        deliveries: Vec<AgentMailboxDelivery>,
+    ) -> Result<()> {
         let mut mailboxes = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let mailbox = mailboxes
             .as_mut()
             .ok_or_else(|| CodexErr::InvalidRequest("agent runtime is shutting down".into()))?
             .entry(agent)
             .or_default();
-        let mail = messages.into_iter().map(|communication| StoredMail {
+        let mail = deliveries.into_iter().map(|delivery| StoredMail {
             id: id.clone(),
-            communication,
+            delivery,
             _diagnostics_guard: PENDING_MAILBOX_MESSAGES.track(),
         });
         if id.is_some() {
             mailbox.pending.extend(mail);
         } else {
-            // Mail returned by eviction predates results published while its writer closed.
+            // Returned mail predates deliveries published while the session was closing.
             mailbox.pending.splice(..0, mail);
         }
         mailbox.state.send_replace(!mailbox.pending.is_empty());
@@ -65,6 +91,23 @@ impl Mailboxes {
         agent: ThreadId,
         accept: impl Fn(&PendingAgentMessage) -> bool,
     ) -> Vec<PendingAgentMessage> {
+        self.take_deliveries(agent)
+            .into_iter()
+            .flat_map(|AgentMailboxDelivery(payload)| match payload {
+                AgentMailboxPayload::Communication { communication, .. } => vec![*communication],
+                AgentMailboxPayload::AsyncResult { input, .. } => input
+                    .into_iter()
+                    .filter_map(|item| match item {
+                        TurnInput::InterAgentCommunication(communication) => Some(communication),
+                        _ => None,
+                    })
+                    .collect(),
+            })
+            .filter(accept)
+            .collect()
+    }
+
+    pub(super) fn take_deliveries(&self, agent: ThreadId) -> Vec<AgentMailboxDelivery> {
         let mut mailboxes = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(mailbox) = mailboxes
             .as_mut()
@@ -77,13 +120,12 @@ impl Mailboxes {
         drop(mailboxes);
         pending
             .into_iter()
-            .filter(|mail| accept(&mail.communication))
             .map(|mail| {
                 // Mail transferred during eviction was already received by the old session.
                 if let Some(id) = mail.id {
                     crate::agent_communication::emit_agent_communication_receive(&id);
                 }
-                mail.communication
+                mail.delivery
             })
             .collect()
     }
@@ -124,3 +166,7 @@ impl Mailboxes {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "mailbox_tests.rs"]
+mod tests;

@@ -8,6 +8,7 @@ use super::session::Session;
 use super::step_context::StepContext;
 use super::turn_context::TurnContext;
 use crate::agent::host::AgentRuntimeServices;
+use codex_extension_api::ExtensionData;
 use codex_features::Feature;
 use codex_history::ResponseItemEnvelope;
 use codex_protocol::AgentPath;
@@ -20,6 +21,7 @@ use codex_protocol::openai_models::ModelInfo;
 use codex_protocol::protocol::InterAgentCommunication;
 use codex_protocol::protocol::MultiAgentVersion;
 use codex_thread_store::PersistContext;
+use futures::future::BoxFuture;
 use std::collections::HashSet;
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
@@ -155,6 +157,50 @@ impl Session {
             .await;
         self.flush_rollout().await?;
         Ok(())
+    }
+
+    /// Retains a result and returns its wake operation for execution after caller locks release.
+    pub(crate) async fn enqueue_async_result(
+        self: &Arc<Self>,
+        input: PendingTurnInput,
+        origin_turn_store: Arc<ExtensionData>,
+        sub_id: String,
+    ) -> BoxFuture<'_, ()> {
+        self.input_queue
+            .enqueue_async_result(vec![input], origin_turn_store)
+            .await;
+        Box::pin(self.maybe_start_turn_for_pending_work_with_sub_id(sub_id))
+    }
+
+    /// Retain background command completion and request an eligible follow-up turn.
+    pub(crate) async fn enqueue_exec_completion(
+        self: &Arc<Self>,
+        completion: ResponseItem,
+        origin_turn_store: Arc<ExtensionData>,
+    ) {
+        self.inject_or_start(vec![completion], origin_turn_store)
+            .await;
+    }
+
+    /// Retain model input and request an eligible follow-up turn.
+    pub(crate) async fn inject_or_start(
+        self: &Arc<Self>,
+        input: Vec<ResponseItem>,
+        origin_turn_store: Arc<ExtensionData>,
+    ) {
+        if input.is_empty() {
+            return;
+        }
+        self.input_queue
+            .enqueue_async_result(
+                input
+                    .into_iter()
+                    .map(|item| PendingTurnInput::ResponseItem(item.into()))
+                    .collect(),
+                origin_turn_store,
+            )
+            .await;
+        self.maybe_start_turn_for_pending_work().await;
     }
 
     /// Returns the input if there is no active turn to inject into.

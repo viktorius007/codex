@@ -20,8 +20,8 @@ async fn completion_arriving_during_turn_retirement_is_retained_once_for_the_nex
     *session.active_turn.lock().await = Some(retiring_turn);
 
     session
-        .inject_or_start(
-            vec![ResponseItem::Other],
+        .enqueue_exec_completion(
+            ResponseItem::Other,
             Arc::clone(&turn_context.extension_data),
         )
         .await;
@@ -31,7 +31,7 @@ async fn completion_arriving_during_turn_retirement_is_retained_once_for_the_nex
             .input_queue
             .take_pending_input_for_turn_state(retiring_turn_state.as_ref())
             .await,
-        Vec::<TurnInput>::new(),
+        Vec::<crate::session::InputQueueEntry>::new(),
         "a retiring turn must not own a late completion"
     );
     assert_eq!(
@@ -40,7 +40,7 @@ async fn completion_arriving_during_turn_retirement_is_retained_once_for_the_nex
             .get_pending_input(&session.active_turn)
             .await
             .0,
-        Vec::<TurnInput>::new(),
+        Vec::<crate::session::InputQueueEntry>::new(),
         "the retiring turn's next-step drain must not claim the completion"
     );
     let origins = session.input_queue.pending_async_result_origins().await;
@@ -87,9 +87,17 @@ async fn cancelled_batch_restores_each_result_with_its_exact_origin() {
         .await;
     let origins = session.input_queue.pending_async_result_origins().await;
     let ids = origins.iter().map(|(id, _)| *id).collect::<Vec<_>>();
-    let claimed = session.input_queue.claim_async_results(&ids).await;
-
-    session.input_queue.restore_async_results(claimed).await;
+    let reservation = session.reserve_pending_work_turn(&ids).await.unwrap();
+    session
+        .abort_all_tasks(codex_protocol::protocol::TurnAbortReason::Interrupted)
+        .await;
+    assert!(
+        session
+            .pending_work_turn_configuration(&reservation.turn_state)
+            .await
+            .is_none(),
+        "a cancelled wake cannot proceed from reservation to task registration"
+    );
 
     let restored = session.input_queue.pending_async_result_origins().await;
     assert_eq!(restored.iter().map(|(id, _)| *id).collect::<Vec<_>>(), ids);
@@ -100,11 +108,14 @@ async fn cancelled_batch_restores_each_result_with_its_exact_origin() {
 #[tokio::test]
 async fn completion_after_interruption_is_retained_without_restarting_the_model() {
     let (session, turn_context, _rx_event) = make_session_and_context_with_rx().await;
-    *session.active_turn.lock().await = Some(ActiveTurn::default());
+    *session.active_turn.lock().await = Some(ActiveTurn {
+        wake_for_async_results: true,
+        ..ActiveTurn::default()
+    });
 
     session
-        .inject_or_start(
-            vec![ResponseItem::Other],
+        .enqueue_exec_completion(
+            ResponseItem::Other,
             Arc::clone(&turn_context.extension_data),
         )
         .await;
@@ -113,12 +124,7 @@ async fn completion_after_interruption_is_retained_without_restarting_the_model(
         .await;
 
     assert!(
-        session
-            .active_turn
-            .lock()
-            .await
-            .as_ref()
-            .is_some_and(|turn| turn.cancelled_before_start),
+        session.active_turn.lock().await.is_none() && session.is_interrupted(),
         "interruption must cancel a reserved automatic start"
     );
     assert_eq!(

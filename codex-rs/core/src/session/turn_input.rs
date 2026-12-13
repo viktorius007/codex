@@ -72,6 +72,7 @@ pub(crate) struct PendingWorkTurnReservation {
     pub(crate) turn_state: Arc<tokio::sync::Mutex<TurnState>>,
     pub(crate) previous_options: TurnStartOptions,
     pub(crate) admission: Option<Box<dyn Send>>,
+    pub(crate) accepts_async_results: bool,
 }
 
 /// Why input is starting a turn; shared by admission and input delivery.
@@ -815,14 +816,25 @@ async fn start_if_idle(
     if let Some(context) = additional_context {
         turn_context.extension_data.insert(context);
     }
-    Ok(session
-        .register_task(
+    let async_results = match kind {
+        TurnStartKind::User => crate::tasks::AsyncResultSelection::User,
+        TurnStartKind::Automatic | TurnStartKind::Recovery => {
+            crate::tasks::AsyncResultSelection::None
+        }
+    };
+    let outcome = session
+        .start_task_with_reservation(
             turn_context,
             task_input,
             RegularTask::new(),
             Some(&turn_state),
+            async_results,
         )
-        .await)
+        .await;
+    if matches!(outcome, TurnInputSubmission::NotSubmitted { .. }) {
+        session.clear_taskless_turn(&turn_state).await;
+    }
+    Ok(outcome)
 }
 
 async fn steer(
@@ -943,28 +955,41 @@ impl Session {
         clippy::await_holding_invalid_type,
         reason = "The admission lock keeps the previous turn stable while capturing its attribution."
     )]
-    pub(crate) async fn reserve_pending_work_turn(&self) -> Option<PendingWorkTurnReservation> {
+    pub(crate) async fn reserve_pending_work_turn(
+        &self,
+        admitted_async_result_ids: &[u64],
+    ) -> Option<PendingWorkTurnReservation> {
         let mut active_turn = self.active_turn.lock().await;
-        if active_turn.is_some() || self.turn_starts_closed() {
+        if active_turn.is_some()
+            || self.turn_starts_closed()
+            || self.state.lock().await.shutting_down
+        {
             return None;
         }
-        let from_recorded_mail = !self.input_queue.has_pending_mailbox_items().await;
-        if from_recorded_mail {
+        let has_async_results = !self.is_interrupted()
+            && self
+                .input_queue
+                .has_admitted_async_results(admitted_async_result_ids)
+                .await;
+        let has_queued_mail = self.input_queue.has_pending_mailbox_items().await;
+        let has_idle_mail = if has_queued_mail {
+            true
+        } else {
             let mut state = self.state.lock().await;
             // An intervening turn may already have sampled the durable injection.
-            if state.pending_recorded_mail_sequence == 0
-                || state.pending_recorded_mail_sequence
-                    <= crate::context_manager::sampled_through(state.history.annotated_items())
-            {
+            let unsampled_mail = state.pending_recorded_mail_sequence
+                > crate::context_manager::sampled_through(state.history.annotated_items());
+            if !unsampled_mail {
                 state.pending_recorded_mail_sequence = 0;
-                return None;
             }
-        }
+            unsampled_mail
+        };
         let has_trigger_turn = self.input_queue.has_trigger_turn_mailbox_items().await;
-        if !has_trigger_turn
-            && !self.has_outstanding_durable_sleep()
-            && !self.should_wake_on_agent_messages().await
-        {
+        let wakes_for_mail = has_trigger_turn
+            || (has_idle_mail
+                && (self.has_outstanding_durable_sleep()
+                    || self.should_wake_on_agent_messages().await));
+        if !has_async_results && !wakes_for_mail {
             return None;
         }
         // Triggered mail and durable sleep bypass start_if_idle. Leave their mail
@@ -986,7 +1011,8 @@ impl Session {
             Some(self.services.extensions.admit_turn_start()?)
         };
         let active_turn = active_turn.insert(ActiveTurn {
-            from_recorded_mail,
+            from_recorded_mail: wakes_for_mail && !has_queued_mail,
+            wake_for_async_results: has_async_results && !wakes_for_mail,
             ..Default::default()
         });
         let previous_options = if has_trigger_turn {
@@ -998,6 +1024,7 @@ impl Session {
             turn_state: Arc::clone(&active_turn.turn_state),
             previous_options,
             admission,
+            accepts_async_results: has_async_results,
         })
     }
 
@@ -1026,16 +1053,14 @@ impl Session {
         // Discovery can outlive an interrupt or a settings update. Keep cancellation
         // atomic with admission so newly arriving mail can retry a rejected wake.
         let mut active = self.active_turn.lock().await;
-        if active
+        let active_turn = active
             .as_ref()
-            .is_none_or(|turn| !Arc::ptr_eq(&turn.turn_state, turn_state))
-        {
-            return None;
-        }
+            .filter(|turn| Arc::ptr_eq(&turn.turn_state, turn_state))?;
         let has_trigger_turn = self.input_queue.has_trigger_turn_mailbox_items().await;
         let state = self.state.lock().await;
         let configuration = &state.session_configuration;
         if (self.enabled(Feature::WakeOnAgentMessages)
+            && !active_turn.wake_for_async_results
             && !has_trigger_turn
             && !self.has_outstanding_durable_sleep()
             && !TurnStartKind::Automatic

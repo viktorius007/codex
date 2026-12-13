@@ -584,10 +584,14 @@ pub(crate) async fn run_turn(
                 .work_budget()
                 .can_receive_turn_input(sess.thread_id(), &turn_context.sub_id)
         {
-            sess.input_queue
-                .get_pending_input(&sess.active_turn)
-                .await
-                .0
+            let (pending_input, _, child_result_origins) =
+                sess.input_queue.get_pending_input(&sess.active_turn).await;
+            crate::agent::control::ParentAsyncResultOrigins::record_drained(
+                &turn_context.extension_data,
+                &turn_context.sub_id,
+                child_result_origins,
+            );
+            pending_input
         } else {
             Vec::new()
         };

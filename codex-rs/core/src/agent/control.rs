@@ -22,6 +22,7 @@ use crate::thread_manager::ThreadIdGenerator;
 use crate::thread_manager::ThreadManagerState;
 use crate::thread_manager::default_thread_id_generator;
 use crate::turn_timing::now_unix_timestamp_ms;
+use codex_extension_api::ExtensionData;
 use codex_history::InitialHistory;
 use codex_history::ResumedHistory;
 use codex_protocol::AgentPath;
@@ -79,6 +80,9 @@ mod inspection;
 mod interrupt;
 mod legacy;
 mod mailbox;
+mod parent_result;
+pub(crate) use parent_result::ParentResultResidencyGuard;
+pub(crate) use parent_result::cancel_parent_result_residency;
 mod residency;
 pub use residency::ThreadEvictionOutcome;
 pub use residency::ThreadEvictionPolicy;
@@ -97,6 +101,58 @@ mod user_authorization;
 mod watch;
 
 pub use guardian_root_evidence::GuardianRootEvidence;
+/// Retained origins for results produced by turns started by a parent.
+#[derive(Default)]
+pub(crate) struct ParentAsyncResultOrigins(std::sync::Mutex<Vec<(String, Arc<ExtensionData>)>>);
+
+#[derive(Default)]
+pub(crate) struct PendingParentAsyncResultOrigins(pub(crate) ParentAsyncResultOrigins);
+
+impl ParentAsyncResultOrigins {
+    pub(crate) fn record_drained(
+        turn_store: &ExtensionData,
+        turn_id: &str,
+        origins: Vec<Arc<ExtensionData>>,
+    ) {
+        if !origins.is_empty() {
+            let stored = turn_store.get_or_init(Self::default);
+            for origin in origins {
+                stored.insert(turn_id.to_owned(), origin);
+            }
+        }
+    }
+
+    pub(crate) fn insert(&self, parent_turn_id: String, origin: Arc<ExtensionData>) {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push((parent_turn_id, origin));
+    }
+
+    pub(crate) fn remove(&self, parent_turn_id: &str) -> Option<Arc<ExtensionData>> {
+        let mut origins = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let index = origins.iter().position(|(id, _)| id == parent_turn_id)?;
+        Some(origins.remove(index).1)
+    }
+
+    pub(crate) fn drain(&self) -> Vec<Arc<ExtensionData>> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .drain(..)
+            .map(|(_, origin)| origin)
+            .collect()
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct ParentAsyncResultOrigin {
+    pub(crate) parent_turn_id: String,
+    pub(crate) origin: Arc<ExtensionData>,
+}
 
 /// Per-session controller handle for a local agent tree.
 /// Handles retain a session identity and share their tree's `LocalAgentRuntime`.
@@ -260,6 +316,150 @@ impl LocalAgentControl {
         Ok(())
     }
 
+    #[expect(
+        clippy::await_holding_invalid_type,
+        reason = "thread publication must remain stable until the queue accepts delivery; wake runs after map release"
+    )]
+    pub(crate) async fn deliver_async_result(
+        &self,
+        agent_id: ThreadId,
+        communication: InterAgentCommunication,
+        context: AgentCommunicationContext,
+        origin: Arc<ExtensionData>,
+    ) -> CodexResult<()> {
+        let state = self.runtime.upgrade()?;
+        // A suspending worker already holds its turn's outcome handoff.
+        let _membership = match self.runtime.admit_start() {
+            Ok(membership) => membership,
+            Err(_) if self.runtime.suspension_root().is_some() => {
+                self.send_inter_agent_communication(
+                    agent_id,
+                    communication,
+                    context,
+                    TurnStartOptions::default(),
+                )
+                .await?;
+                return Ok(());
+            }
+            Err(error) => return Err(error),
+        };
+        let sub_id = Uuid::now_v7().to_string();
+        let log_content = crate::agent_communication::send_log_content(&communication);
+        let wrap = || {
+            crate::session::TurnInput::InterAgentCommunication(crate::PendingAgentMessage::new(
+                communication.clone(),
+                Some(MessageDelivery::publish(
+                    &context,
+                    state.extensions.message_lifecycle_contributors(),
+                    Some(&self.runtime.unconfirmed_results),
+                )),
+            ))
+        };
+        loop {
+            let thread = {
+                let threads = state.threads.read().await;
+                let Some(thread) = threads.get(&agent_id) else {
+                    self.runtime.ensure_agent_known(agent_id)?;
+                    self.runtime.mailboxes.enqueue_deliveries(
+                        agent_id,
+                        Some(sub_id.clone()),
+                        vec![crate::agent::api::AgentMailboxDelivery::async_result(
+                            vec![wrap()],
+                            origin,
+                        )],
+                    )?;
+                    crate::agent_communication::emit_agent_communication_send(
+                        &sub_id,
+                        &context,
+                        log_content.as_deref(),
+                        agent_id,
+                    );
+                    return Ok(());
+                };
+                Arc::clone(thread)
+            };
+            let _residency_guard = Arc::clone(&thread.residency_gate).read_owned().await;
+            let wake = {
+                let threads = state.threads.read().await;
+                if !threads
+                    .get(&agent_id)
+                    .is_some_and(|current| Arc::ptr_eq(current, &thread))
+                {
+                    continue;
+                }
+                if self.runtime.suspension_root().is_some() {
+                    // Use the retained writer path for messages arriving after the suspend fence.
+                    drop(threads);
+                    drop(_residency_guard);
+                    self.send_inter_agent_communication(
+                        agent_id,
+                        communication,
+                        context,
+                        TurnStartOptions::default(),
+                    )
+                    .await?;
+                    return Ok(());
+                }
+                let wake = thread
+                    .session
+                    .enqueue_async_result(wrap(), origin, sub_id.clone())
+                    .await;
+                crate::agent_communication::emit_agent_communication_send(
+                    &sub_id,
+                    &context,
+                    log_content.as_deref(),
+                    agent_id,
+                );
+                crate::agent_communication::emit_agent_communication_receive(&sub_id);
+                wake
+            };
+            // Avoid recursively pinning this resident thread if its wake restores its parent.
+            drop(_residency_guard);
+            wake.await;
+            return Ok(());
+        }
+    }
+}
+
+impl LocalAgentRuntime {
+    pub(crate) async fn set_parent_async_result_origin(
+        &self,
+        agent_id: ThreadId,
+        origin: ParentAsyncResultOrigin,
+    ) -> CodexResult<()> {
+        let state = self.upgrade()?;
+        let thread = state.get_thread(agent_id).await?;
+        let origins = thread
+            .session
+            .services
+            .thread_extension_data
+            .get_or_init::<PendingParentAsyncResultOrigins>(
+                PendingParentAsyncResultOrigins::default,
+            );
+        origins.0.insert(origin.parent_turn_id, origin.origin);
+        Ok(())
+    }
+
+    pub(crate) async fn clear_parent_async_result_origin(
+        &self,
+        agent_id: ThreadId,
+        parent_turn_id: &str,
+    ) -> CodexResult<()> {
+        let state = self.upgrade()?;
+        let thread = state.get_thread(agent_id).await?;
+        if let Some(origins) = thread
+            .session
+            .services
+            .thread_extension_data
+            .get::<PendingParentAsyncResultOrigins>()
+        {
+            origins.0.remove(parent_turn_id);
+        }
+        Ok(())
+    }
+}
+
+impl LocalAgentControl {
     async fn send_inter_agent_communication_after_capacity_check(
         &self,
         agent_id: ThreadId,

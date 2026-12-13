@@ -120,14 +120,26 @@ impl LocalAgentControl {
             /*trigger_turn*/ false,
         );
         communication.id = Some(ResponseItemId::with_suffix("amsg", uuid::Uuid::now_v7()));
-        let delivery = self
-            .send_inter_agent_communication(
-                parent_thread_id,
-                communication,
-                AgentCommunicationContext::new(AgentCommunicationKind::Result, outcome.thread_id),
-                TurnStartOptions::default(),
-            )
-            .await;
+        let context =
+            AgentCommunicationContext::new(AgentCommunicationKind::Result, outcome.thread_id);
+        let delivery =
+            if version == MultiAgentVersion::V2 && self.runtime.suspension_root().is_none() {
+                self.deliver_async_result(
+                    parent_thread_id,
+                    communication,
+                    context,
+                    outcome.async_result_origin,
+                )
+                .await
+            } else {
+                self.send_inter_agent_communication(
+                    parent_thread_id,
+                    communication,
+                    context,
+                    TurnStartOptions::default(),
+                )
+                .await
+            };
         if let Some(metrics) = codex_otel::global() {
             let _ = metrics.counter(
                 "codex.multi_agent.result_delivery",

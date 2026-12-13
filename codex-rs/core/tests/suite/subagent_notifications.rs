@@ -21,12 +21,16 @@ use codex_core::TurnStartOptions;
 use codex_core::config::AgentRoleConfig;
 use codex_core::config::Config;
 use codex_core::config::CurrentTimeReminderConfig;
+use codex_extension_api::ExtensionFuture;
 use codex_extension_api::ExtensionRegistryBuilder;
+use codex_extension_api::TurnLifecycleContributor;
+use codex_extension_api::TurnStopInput;
 use codex_features::Feature;
 use codex_history::RolloutItem;
 use codex_models_manager::bundled_models_response;
 use codex_protocol::ThreadId;
 use codex_protocol::config_types::ReasoningSummary;
+use codex_protocol::items::CollabAgentTool;
 use codex_protocol::items::SubAgentActivityItem;
 use codex_protocol::items::TurnItem;
 use codex_protocol::models::PermissionProfile;
@@ -53,6 +57,7 @@ use codex_thread_store::LoadThreadHistoryParams;
 use codex_thread_store::LocalThreadStore;
 use codex_thread_store::LocalThreadStoreConfig;
 use codex_thread_store::ThreadStoreError;
+use core_test_support::ThreadIdle;
 use core_test_support::hooks::trust_discovered_hooks;
 use core_test_support::responses::ResponseMock;
 use core_test_support::responses::ResponsesRequest;
@@ -1236,7 +1241,8 @@ async fn spawned_child_receives_forked_parent_context(
 }
 
 async fn submit_turn_with_trigger(test: &TestCodex, prompt: &str, trigger: &str) -> Result<()> {
-    test.codex
+    let submission = test
+        .codex
         .start_or_steer_turn(
             TurnInputRequest::user_input(vec![UserInput::Text {
                 text: prompt.to_string(),
@@ -1248,9 +1254,21 @@ async fn submit_turn_with_trigger(test: &TestCodex, prompt: &str, trigger: &str)
             }),
         )
         .await?;
-    wait_for_event(&test.codex, |event| {
-        matches!(event, EventMsg::TurnComplete(_))
-    })
+    let turn_id = match submission {
+        codex_core::TurnInputSubmission::Started {
+            turn_id,
+            root_turn_id: _,
+        }
+        | codex_core::TurnInputSubmission::Steered {
+            turn_id,
+            root_turn_id: _,
+        } => turn_id,
+        other => anyhow::bail!("expected turn admission, got {other:?}"),
+    };
+    wait_for_event(
+        &test.codex,
+        |event| matches!(event, EventMsg::TurnComplete(completed) if completed.turn_id == turn_id),
+    )
     .await;
     Ok(())
 }
@@ -2682,11 +2700,28 @@ enum CompletionScenario {
     TerminalError,
 }
 
+#[derive(Default)]
+struct ChildTerminalGate(tokio::sync::Notify);
+
+impl TurnLifecycleContributor for ChildTerminalGate {
+    fn on_turn_stop<'a>(&'a self, input: TurnStopInput<'a>) -> ExtensionFuture<'a, ()> {
+        Box::pin(async move {
+            if input.thread_store.level_id() != input.session_store.level_id() {
+                self.0.notified().await;
+            }
+        })
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn multi_agent_v2_terminal_child_wakes_idle_parent_once() -> Result<()> {
     const CHILD_RESULT: &str = "idle child result";
 
     let server = start_mock_server().await;
+    let child_gate = Arc::new(ChildTerminalGate::default());
+    let mut extensions = ExtensionRegistryBuilder::new();
+    extensions.turn_lifecycle_contributor(child_gate.clone());
+    extensions.thread_lifecycle_contributor(Arc::new(ThreadIdle));
     let spawn_args = serde_json::to_string(&json!({
         "message": "finish while the parent is idle",
         "task_name": "worker",
@@ -2722,8 +2757,7 @@ async fn multi_agent_v2_terminal_child_wakes_idle_parent_once() -> Result<()> {
             ev_response_created("resp-idle-child"),
             ev_assistant_message("msg-idle-child", CHILD_RESULT),
             ev_completed("resp-idle-child"),
-        ]))
-        .set_delay(Duration::from_secs(1)),
+        ])),
     )
     .await;
     let parent_spawn_followup = mount_sse_once_match(
@@ -2754,6 +2788,7 @@ async fn multi_agent_v2_terminal_child_wakes_idle_parent_once() -> Result<()> {
     )
     .await;
     let test = test_codex()
+        .with_extensions(Arc::new(extensions.build()))
         .with_model("gpt-5.6-sol")
         .with_config(|config| {
             for feature in [Feature::Collab, Feature::MultiAgentV2] {
@@ -2770,6 +2805,8 @@ async fn multi_agent_v2_terminal_child_wakes_idle_parent_once() -> Result<()> {
         .await?;
 
     test.submit_turn(TURN_1_PROMPT).await?;
+    ThreadIdle::wait(&test.codex).await;
+    child_gate.0.notify_one();
     timeout(Duration::from_secs(5), async {
         wait_for_event(&test.codex, |event| {
             matches!(event, EventMsg::TurnComplete(_))
@@ -2778,6 +2815,7 @@ async fn multi_agent_v2_terminal_child_wakes_idle_parent_once() -> Result<()> {
     })
     .await
     .expect("terminal child completion should wake the idle parent");
+    ThreadIdle::wait(&test.codex).await;
 
     parent_spawn_request.single_request();
     assert_eq!(
@@ -2845,6 +2883,10 @@ async fn plaintext_multi_agent_v2_completion_during_wait_is_delivered_once(
     history_mode: ThreadHistoryMode,
 ) -> Result<()> {
     let server = start_mock_server().await;
+    let child_gate = Arc::new(ChildTerminalGate::default());
+    let mut extensions = ExtensionRegistryBuilder::new();
+    extensions.turn_lifecycle_contributor(child_gate.clone());
+    extensions.thread_lifecycle_contributor(Arc::new(ThreadIdle));
     let spawn_args = serde_json::to_string(&json!({
         "message": "opaque-encrypted-message",
         "task_name": "worker",
@@ -2887,7 +2929,7 @@ async fn plaintext_multi_agent_v2_completion_during_wait_is_delivered_once(
                         metadata.get("parent_turn_id").is_some_and(Value::is_string)
                     })
         },
-        sse_response(sse(child_events)).set_delay(Duration::from_secs(1)),
+        sse_response(sse(child_events)),
     )
     .await;
     mount_sse_once_match(
@@ -2917,8 +2959,8 @@ async fn plaintext_multi_agent_v2_completion_during_wait_is_delivered_once(
     let notification = format!(
         "Message Type: FINAL_ANSWER\nTask name: /root\nSender: /root/worker\nPayload:\n{payload}"
     );
-    // If the child is still running when the parent turn starts, wait_agent blocks
-    // until mailbox delivery. The follow-up request must then contain that delivery.
+    // Release the child's terminal publication once wait_agent has subscribed.
+    // The follow-up request must contain that delivery.
     mount_sse_once_match(
         &server,
         |req: &wiremock::Request| {
@@ -2952,6 +2994,7 @@ async fn plaintext_multi_agent_v2_completion_during_wait_is_delivered_once(
     )
     .await;
     let test = test_codex()
+        .with_extensions(Arc::new(extensions.build()))
         .with_model("koffing")
         .with_config(|config| {
             config
@@ -2971,6 +3014,7 @@ async fn plaintext_multi_agent_v2_completion_during_wait_is_delivered_once(
         .await?;
 
     test.submit_turn(TURN_1_PROMPT).await?;
+    ThreadIdle::wait(&test.codex).await;
     let child_body = wait_for_child_request(&child_request).await?.body_json();
     let expected_completed_activity = if matches!(scenario, CompletionScenario::Completed) {
         let child_turn_metadata: Value = serde_json::from_str(
@@ -3019,6 +3063,14 @@ async fn plaintext_multi_agent_v2_completion_during_wait_is_delivered_once(
                     EventMsg::ItemStarted(event)
                         if matches!(
                             &event.item,
+                            TurnItem::CollabAgentToolCall(call) if call.tool == CollabAgentTool::Wait
+                        ) =>
+                    {
+                        child_gate.0.notify_one();
+                    }
+                    EventMsg::ItemStarted(event)
+                        if matches!(
+                            &event.item,
                             TurnItem::SubAgentActivity(SubAgentActivityItem {
                                 kind: SubAgentActivityKind::Completed,
                                 ..
@@ -3050,8 +3102,22 @@ async fn plaintext_multi_agent_v2_completion_during_wait_is_delivered_once(
         })
         .await
         .expect("timed out waiting for parent turn completion");
+    ThreadIdle::wait(&test.codex).await;
 
-    let request = agent_request.single_request();
+    let requests = agent_request.requests();
+    assert_eq!(
+        requests.len(),
+        1,
+        "wait_agent should consume one completion delivery"
+    );
+    let request = requests.into_iter().next().expect("agent message request");
+    let wait_output = request
+        .function_call_output_text("wait-agent-call")
+        .expect("completion should release the active wait");
+    assert_eq!(
+        serde_json::from_str::<Value>(&wait_output)?["timed_out"],
+        false
+    );
     assert_eq!(
         strip_response_item_ids_from_json(strip_metadata_from_json(Value::Array(
             request.inputs_of_type("agent_message"),
@@ -3171,6 +3237,37 @@ async fn plaintext_multi_agent_v2_completion_during_wait_is_delivered_once(
 async fn multi_agent_v2_peer_followup_completion_notifies_initiating_turn(
     reload_sleeping_worker: bool,
 ) -> Result<()> {
+    async fn submit_idle_turn_with_trigger(
+        test: &TestCodex,
+        prompt: &str,
+        trigger: &str,
+    ) -> Result<()> {
+        let request = TurnInputRequest::user_input(vec![UserInput::Text {
+            text: prompt.to_owned(),
+            text_elements: Vec::new(),
+        }])
+        .on_start(TurnStartOptions {
+            turn_trigger: Some(trigger.to_owned()),
+            ..Default::default()
+        });
+        let turn_id = loop {
+            match test.codex.start_turn_if_idle(request.clone()).await? {
+                codex_core::StartIfIdleSubmission::Started {
+                    turn_id,
+                    root_turn_id: _,
+                } => break turn_id,
+                codex_core::StartIfIdleSubmission::NotSubmitted {
+                    reason: codex_core::NotSubmittedReason::NotIdle,
+                } => core_test_support::ThreadIdle::wait(&test.codex).await,
+                other => anyhow::bail!("expected idle turn admission, got {other:?}"),
+            }
+        };
+        wait_for_event(&test.codex, |event| {
+            matches!(event, EventMsg::TurnComplete(completed) if completed.turn_id == turn_id)
+        }).await;
+        Ok(())
+    }
+
     const SPAWN_WORKER_PROMPT: &str = "spawn the completion-routing worker";
     const SPAWN_REQUESTER_PROMPT: &str = "spawn the completion-routing requester";
     const READ_RESULT_PROMPT: &str = "read the completion-routing worker result";
@@ -3182,7 +3279,10 @@ async fn multi_agent_v2_peer_followup_completion_notifies_initiating_turn(
     const FOLLOWUP_CALL_ID: &str = "request-peer-followup";
 
     let server = start_mock_server().await;
+    let mut extensions = codex_extension_api::ExtensionRegistryBuilder::new();
+    extensions.thread_lifecycle_contributor(std::sync::Arc::new(core_test_support::ThreadIdle));
     let mut builder = test_codex()
+        .with_extensions(std::sync::Arc::new(extensions.build()))
         .with_model("gpt-5.6-sol")
         .with_config(|config| {
             for feature in [Feature::Collab, Feature::MultiAgentV2] {
@@ -3250,13 +3350,14 @@ async fn multi_agent_v2_peer_followup_completion_notifies_initiating_turn(
     )
     .await;
 
-    submit_turn_with_trigger(&test, SPAWN_WORKER_PROMPT, "automation_cron_scheduled").await?;
+    submit_idle_turn_with_trigger(&test, SPAWN_WORKER_PROMPT, "automation_cron_scheduled").await?;
     let worker_thread_id = created_threads.recv().await?;
     let mut worker_thread = test.thread_manager.get_thread(worker_thread_id).await?;
     wait_for_event(worker_thread.as_ref(), |event| {
         matches!(event, EventMsg::TurnComplete(_))
     })
     .await;
+    core_test_support::ThreadIdle::wait(worker_thread.as_ref()).await;
 
     let requester_spawn_args = serde_json::to_string(&json!({
         "message": REQUESTER_TASK,
@@ -3349,7 +3450,22 @@ async fn multi_agent_v2_peer_followup_completion_notifies_initiating_turn(
         );
     }
 
-    submit_turn_with_trigger(&test, SPAWN_REQUESTER_PROMPT, "composer").await?;
+    mount_sse_once_match(
+        &server,
+        move |request: &wiremock::Request| {
+            let body: Value = decoded_body(request)
+                .and_then(|body| serde_json::from_slice(&body).ok())
+                .expect("request body");
+            body["client_metadata"]["thread_id"] == json!(root_thread_id)
+                && body_contains(request, "Sender: /root/worker")
+                && body_contains(request, "peer follow-up finished")
+                && !body_contains(request, READ_RESULT_PROMPT)
+        },
+        sse(vec![ev_completed("resp-routing-root-auto-result")]),
+    )
+    .await;
+
+    submit_idle_turn_with_trigger(&test, SPAWN_REQUESTER_PROMPT, "composer").await?;
     let requester_thread_id = created_threads.recv().await?;
     let requester_thread = test.thread_manager.get_thread(requester_thread_id).await?;
     let requester_turn_id = wait_for_event_match(requester_thread.as_ref(), |event| match event {
@@ -3369,6 +3485,7 @@ async fn multi_agent_v2_peer_followup_completion_notifies_initiating_turn(
         matches!(event, EventMsg::TurnComplete(_))
     })
     .await;
+    core_test_support::ThreadIdle::wait(worker_thread.as_ref()).await;
 
     let worker_followup = worker_followup_request.single_request();
     assert!(worker_followup.body_contains_text(WORKER_FOLLOWUP_TASK));
@@ -3430,6 +3547,7 @@ async fn multi_agent_v2_peer_followup_completion_notifies_initiating_turn(
                 _ => None,
             })
             .await;
+        core_test_support::ThreadIdle::wait(worker_thread.as_ref()).await;
         let request = wake_request.single_request();
         assert_parent_turn(&request.body_json(), Some(&requester_turn_id))?;
     }
@@ -3472,8 +3590,8 @@ async fn multi_agent_v2_peer_followup_completion_notifies_initiating_turn(
         )
     );
 
-    // Fresh turn input is sampled before queued mail is drained. Let that first
-    // request complete successfully so the next request can include the result.
+    // Allow a read request without the result to finish while routing catches up;
+    // the result request below still verifies the worker author and recipient.
     mount_sse_once_match(
         &server,
         |request: &wiremock::Request| {
@@ -3497,7 +3615,7 @@ async fn multi_agent_v2_peer_followup_completion_notifies_initiating_turn(
         ]),
     )
     .await;
-    test.submit_turn(READ_RESULT_PROMPT).await?;
+    submit_idle_turn_with_trigger(&test, READ_RESULT_PROMPT, "composer").await?;
     let root_request = root_result_request.single_request();
     assert_eq!(
         root_request.body_json()["client_metadata"]["thread_id"],

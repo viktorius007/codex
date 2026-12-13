@@ -77,9 +77,25 @@ pub trait AgentControl: Send + Sync {
     /// the root. Legacy user input can address loaded threads outside the agent registry.
     fn send(&self, request: SendRequest) -> BoxFuture<'_, Result<DeliveryReceipt>>;
 
-    /// Take retained communications and asynchronous results without loading the recipient.
+    /// Take queued, non-turn-starting mail in order, without loading the recipient.
     /// This in-memory operation performs no I/O; returning transfers ownership to the caller.
-    fn take_mailbox(&self, agent: ThreadId) -> Vec<AgentMailboxDelivery>;
+    fn take_mailbox(&self, agent: ThreadId) -> Vec<crate::PendingAgentMessage>;
+
+    /// Take retained communications and asynchronous results without loading the recipient.
+    #[doc(hidden)]
+    fn take_mailbox_deliveries(&self, agent: ThreadId) -> Vec<AgentMailboxDelivery> {
+        self.take_mailbox(agent)
+            .into_iter()
+            .map(|communication| {
+                AgentMailboxDelivery::communication(
+                    communication,
+                    Default::default(),
+                    None,
+                    Vec::new(),
+                )
+            })
+            .collect()
+    }
 
     /// Observe whether unread mail is available. Subscribe before the first read so
     /// arrivals cannot be missed; notifications do not consume mail or start a turn.
@@ -182,6 +198,7 @@ pub(crate) enum AgentMailboxPayload {
         communication: Box<crate::PendingAgentMessage>,
         start_options: TurnStartOptions,
         async_result_origin: Option<Arc<ExtensionData>>,
+        injected_after: Vec<codex_history::ResponseItemEnvelope>,
     },
     AsyncResult {
         input: Vec<crate::session::TurnInput>,
@@ -190,16 +207,17 @@ pub(crate) enum AgentMailboxPayload {
 }
 
 impl AgentMailboxDelivery {
-    /// Retain ordinary mail with the turn settings and optional completion origin.
-    pub fn communication(
+    pub(crate) fn communication(
         communication: crate::PendingAgentMessage,
         start_options: TurnStartOptions,
         async_result_origin: Option<Arc<ExtensionData>>,
+        injected_after: Vec<codex_history::ResponseItemEnvelope>,
     ) -> Self {
         Self(AgentMailboxPayload::Communication {
             communication: Box::new(communication),
             start_options,
             async_result_origin,
+            injected_after,
         })
     }
 

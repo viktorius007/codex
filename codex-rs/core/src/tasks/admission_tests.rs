@@ -1,5 +1,7 @@
+use super::AsyncResultSelection;
 use super::SessionTask;
 use super::SessionTaskResult;
+use crate::session::InputQueueEntry;
 use crate::session::TurnInput;
 use crate::session::session::Session;
 use crate::session::tests::make_session_and_context_with_rx;
@@ -9,6 +11,8 @@ use crate::state::TaskKind;
 use codex_history::ResponseItemEnvelope;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::protocol::TurnAbortReason;
+use codex_protocol::turn_input::NotSubmittedReason;
+use codex_protocol::turn_input::TurnInputSubmission;
 use pretty_assertions::assert_eq;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -46,7 +50,7 @@ async fn replaced_async_reservation_preserves_the_explicit_task_and_pending_inpu
     let async_context = session.new_default_turn().await;
     let (received_tx, received_rx) = oneshot::channel();
     session
-        .start_task(
+        .spawn_task(
             Arc::clone(&explicit_context),
             Vec::new(),
             WaitingTask(Mutex::new(Some(received_tx))),
@@ -61,16 +65,22 @@ async fn replaced_async_reservation_preserves_the_explicit_task_and_pending_inpu
         .extend_pending_input_for_turn_state(reserved_state.as_ref(), pending_input.clone())
         .await;
     let (unused_received, _unused_rx) = oneshot::channel();
-    assert!(
-        !session
+    assert_eq!(
+        session
             .start_task_with_reservation(
                 async_context,
                 Vec::new(),
                 WaitingTask(Mutex::new(Some(unused_received))),
                 Some(&reserved_state),
-                Vec::new()
+                AsyncResultSelection::Admitted {
+                    ids: &[],
+                    deferred: Vec::new()
+                },
             )
-            .await
+            .await,
+        TurnInputSubmission::NotSubmitted {
+            reason: NotSubmittedReason::Superseded
+        },
     );
     assert_eq!(
         session
@@ -92,6 +102,9 @@ async fn replaced_async_reservation_preserves_the_explicit_task_and_pending_inpu
             .take_pending_input_for_turn_state(reserved_state.as_ref())
             .await,
         pending_input
+            .into_iter()
+            .map(InputQueueEntry::from)
+            .collect::<Vec<_>>()
     );
     session.abort_all_tasks(TurnAbortReason::Replaced).await;
 }
@@ -114,7 +127,7 @@ async fn explicit_start_preserves_input_when_an_automatic_task_registered_first(
         ResponseItem::Other,
     ))];
     session
-        .start_task(
+        .spawn_task(
             Arc::clone(&explicit_context),
             explicit_input.clone(),
             WaitingTask(Mutex::new(Some(explicit_received))),
@@ -146,16 +159,22 @@ async fn replaced_idle_reservation_cannot_be_reused_by_a_stale_async_start() {
     let replacement_state = Arc::clone(&replacement.turn_state);
     *session.active_turn.lock().await = Some(replacement);
     let (received, _received_rx) = oneshot::channel();
-    assert!(
-        !session
+    assert_eq!(
+        session
             .start_task_with_reservation(
                 turn_context,
                 Vec::new(),
                 WaitingTask(Mutex::new(Some(received))),
                 Some(&reserved_state),
-                Vec::new(),
+                AsyncResultSelection::Admitted {
+                    ids: &[],
+                    deferred: Vec::new(),
+                },
             )
-            .await
+            .await,
+        TurnInputSubmission::NotSubmitted {
+            reason: NotSubmittedReason::Superseded,
+        },
     );
     let active = session.active_turn.lock().await;
     let replacement = active.as_ref().unwrap();

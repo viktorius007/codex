@@ -1,4 +1,7 @@
 mod admission;
+#[cfg(test)]
+#[path = "admission_tests.rs"]
+mod admission_tests;
 mod compact;
 mod lifecycle;
 mod regular;
@@ -27,6 +30,7 @@ use tracing::trace;
 use tracing::trace_span;
 use tracing::warn;
 
+use crate::agent::control::ParentAsyncResultOrigins;
 use crate::agent::helper_daybreak::turn::DaybreakTurnAdmission;
 use crate::codex_thread::BackgroundTerminalInfo;
 use crate::config::Config;
@@ -298,6 +302,13 @@ where
     }
 }
 
+/// Determines which queued asynchronous results a newly registered task may own.
+pub(crate) enum AsyncResultSelection<'a> {
+    None,
+    User,
+    Admitted { ids: &'a [u64], deferred: Vec<u64> },
+}
+
 impl Session {
     pub async fn spawn_task<T: SessionTask>(
         self: &Arc<Self>,
@@ -316,35 +327,28 @@ impl Session {
         input: Vec<TurnInput>,
         task: T,
     ) -> TurnInputSubmission {
-        self.register_task(turn_context, input, task, /*reservation*/ None)
-            .await
+        self.start_task_with_reservation(
+            turn_context,
+            input,
+            task,
+            /*reserved_turn_state*/ None,
+            AsyncResultSelection::None,
+        )
+        .await
     }
 
     #[expect(
         clippy::await_holding_invalid_type,
         reason = "register the turn and its pending input atomically with the suspension fence"
     )]
-    pub(crate) async fn register_task<T: SessionTask>(
+    pub(crate) async fn start_task_with_reservation<T: SessionTask>(
         self: &Arc<Self>,
         turn_context: Arc<TurnContext>,
-        input: Vec<TurnInput>,
+        mut input: Vec<TurnInput>,
         task: T,
-        reservation: Option<&Arc<Mutex<TurnState>>>,
+        reserved_turn_state: Option<&Arc<Mutex<TurnState>>>,
+        async_results: AsyncResultSelection<'_>,
     ) -> TurnInputSubmission {
-        let superseded = |active: Option<&ActiveTurn>| {
-            reservation.is_some_and(|state| {
-                active.is_none_or(|turn| !Arc::ptr_eq(&turn.turn_state, state))
-            })
-        };
-        // Context construction can outlive the wake. Don't apply its plugin selection
-        // to a replacement turn. Setup can also yield, so check again at registration.
-        if reservation.is_some() && superseded(self.active_turn.lock().await.as_ref()) {
-            return TurnInputSubmission::NotSubmitted {
-                reason: NotSubmittedReason::Superseded,
-            };
-        }
-        self.end_cloud_plugin_prewarm_idle();
-        self.activate_plugin_selection(&turn_context).await;
         // Inherited or recovered roots are applied before task start. Otherwise this
         // task owns its turn, including background work. Later mail cannot change it.
         turn_context
@@ -379,22 +383,46 @@ impl Session {
                     reason: NotSubmittedReason::ServerDraining,
                 };
             }
-            if superseded(active.as_ref()) {
+            let valid_reservation = match (reserved_turn_state, active.as_ref()) {
+                (None, None) => true,
+                (Some(reserved), Some(turn)) => {
+                    Arc::ptr_eq(reserved, &turn.turn_state)
+                        && turn.turn_id.is_none()
+                        && turn.task.is_none()
+                        && turn.finishing.is_none()
+                }
+                _ => false,
+            };
+            if !valid_reservation {
                 return TurnInputSubmission::NotSubmitted {
                     reason: NotSubmittedReason::Superseded,
                 };
             }
             let turn = active.get_or_insert_with(ActiveTurn::default);
-            if turn.turn_id.is_some() || turn.task.is_some() || turn.finishing.is_some() {
-                return TurnInputSubmission::NotSubmitted {
-                    reason: NotSubmittedReason::Superseded,
-                };
-            }
             turn.turn_id = Some(turn_context.sub_id.clone());
             turn.admitted = false;
             turn.finishing = None;
             Arc::clone(&turn.turn_state)
         };
+        self.end_cloud_plugin_prewarm_idle();
+        self.activate_plugin_selection(&turn_context).await;
+        let parent_result_residency = Box::pin(
+            self.services
+                .local_agent_runtime
+                .control(self.session_id())
+                .parent_result_residency(
+                    self.thread_id,
+                    turn_context.multi_agent_version,
+                    &turn_context.session_source,
+                    self,
+                ),
+        )
+        .await;
+        let (parent_result_residency_guard, parent_result_start_error) =
+            match parent_result_residency {
+                Ok(guard) => (guard, None),
+                Err(error) => (None, Some(error)),
+            };
         turn_state.lock().await.token_usage_at_turn_start = token_usage_at_turn_start.clone();
         self.emit_turn_start_lifecycle(
             turn_context.as_ref(),
@@ -429,15 +457,50 @@ impl Session {
             };
         };
         debug_assert!(turn.task.is_none());
-        // Keep mail in its queue until a task owns it. Suspension can save it if it wins this lock.
-        let (pending_items, _) = self.input_queue.drain_mailbox_input_items().await;
+        // A stale or interrupted reservation has never taken ownership of queued results.
+        // Keep the Goal admission permits alive through this registration check.
+        let mut pending_items = Vec::new();
+        if parent_result_start_error.is_none() {
+            match async_results {
+                AsyncResultSelection::None => {}
+                AsyncResultSelection::User => {
+                    let ready = self.input_queue.drain_next_async_results().await;
+                    input.splice(..0, ready);
+                }
+                AsyncResultSelection::Admitted { ids, deferred } => {
+                    turn_state.lock().await.deferred_async_results = deferred;
+                    pending_items.extend(
+                        self.input_queue
+                            .claim_async_results(ids)
+                            .await
+                            .into_iter()
+                            .flat_map(|result| result.input),
+                    );
+                }
+            }
+        }
+        // Keep mail queued until a task owns it. Suspension can save it if it wins this lock.
+        let (mailbox_items, _, child_result_origins) = self
+            .input_queue
+            .drain_mailbox_input_items_with_origins()
+            .await;
         // A follow-up can carry injections from a previous turn. Claim their IDs before admission.
-        for input in &pending_items {
+        for input in &mailbox_items {
             if let TurnInput::ResponseItem(item) = input
                 && let Some(id) = item.item.id()
             {
                 turn.injected_mail_ids.insert(id.clone());
             }
+        }
+        pending_items.extend(mailbox_items);
+        ParentAsyncResultOrigins::record_drained(
+            &turn_context.extension_data,
+            &turn_context.sub_id,
+            child_result_origins,
+        );
+        if parent_result_start_error.is_some() {
+            self.mark_interrupted();
+            pending_items.append(&mut input);
         }
         self.input_queue
             .extend_pending_input_for_turn_state(&turn_state, pending_items)
@@ -505,6 +568,9 @@ impl Session {
             let ctx_for_finish = Arc::clone(&ctx);
             let mut _tool_result_capture = None;
             let mut task_result = async {
+                if let Some(error) = parent_result_start_error {
+                    return Err(error);
+                }
                 let input = match host_admission {
                     Some(provider) => admission::admit(
                         &session,
@@ -599,6 +665,7 @@ impl Session {
             turn_context: Arc::clone(&turn_context),
             _agent_execution_guard: agent_execution_guard,
             slot_released: self.track_worker_slot(),
+            parent_result_residency_guard,
             outcome_handoff,
             _diagnostics_guard: ACTIVE_TURNS.track(),
             _timer: timer,
@@ -642,12 +709,38 @@ impl Session {
         self: &Arc<Self>,
         sub_id: String,
     ) {
-        let Some(reservation) = self.reserve_pending_work_turn().await else {
+        if self.turn_starts_closed() || self.active_turn.lock().await.is_some() {
+            return;
+        }
+        let origins = self.input_queue.pending_async_result_origins().await;
+        let candidates = origins
+            .iter()
+            .map(
+                |(id, origin_turn_store)| codex_extension_api::AsyncResultAdmissionCandidate {
+                    id: *id,
+                    origin_turn_store,
+                },
+            )
+            .collect::<Vec<_>>();
+        let (admitted_ids, _async_result_permits) = self
+            .services
+            .extensions
+            .admit_async_results(codex_extension_api::AsyncResultAdmissionInput {
+                candidates: &candidates,
+                thread_store: &self.services.thread_extension_data,
+            })
+            .await;
+        let Some(reservation) = self.reserve_pending_work_turn(&admitted_ids).await else {
             return;
         };
         let _admission = reservation.admission;
         let turn_state = reservation.turn_state;
         let previous_options = reservation.previous_options;
+        let admitted_ids = if reservation.accepts_async_results {
+            admitted_ids.as_slice()
+        } else {
+            &[]
+        };
 
         let daybreak_admission = DaybreakTurnAdmission::for_helper(self);
         self.services
@@ -696,13 +789,24 @@ impl Session {
             );
         self.maybe_emit_model_warnings_for_turn(turn_context.as_ref())
             .await;
-        self.register_task(
+        let deferred = origins
+            .into_iter()
+            .filter_map(|(id, _)| (!admitted_ids.contains(&id)).then_some(id))
+            .collect();
+        let outcome = Box::pin(self.start_task_with_reservation(
             turn_context,
             Vec::new(),
             RegularTask::new(),
             Some(&turn_state),
-        )
+            AsyncResultSelection::Admitted {
+                ids: admitted_ids,
+                deferred,
+            },
+        ))
         .await;
+        if matches!(outcome, TurnInputSubmission::NotSubmitted { .. }) {
+            self.clear_taskless_turn(&turn_state).await;
+        }
     }
 
     pub(crate) fn interrupt_task(
@@ -718,8 +822,8 @@ impl Session {
             session
                 .abort_taken_tasks(turn, TurnAbortReason::Interrupted)
                 .await;
-            if !had_active_turn {
-                session.cancel_mcp_startup();
+            if !had_active_turn && session.cancel_mcp_startup() {
+                session.mark_mcp_runtime_dirty(crate::McpRefreshReason::ExplicitInvalidation);
             }
         }
     }
@@ -887,6 +991,7 @@ impl Session {
             initial_input,
             outcome_handoff,
             slot_released,
+            parent_result_residency_guard,
             sampling_interrupted,
         ) = {
             let mut active = self.active_turn.lock().await;
@@ -917,6 +1022,7 @@ impl Session {
                 initial_input,
                 task.outcome_handoff,
                 task.slot_released,
+                task.parent_result_residency_guard,
                 sampling_interrupted,
             )
         };
@@ -1181,6 +1287,7 @@ impl Session {
             self.send_event(turn_context.as_ref(), event).await;
         }
         drop(outcome_handoff);
+        drop(parent_result_residency_guard);
         // A parent interrupt must not let an idle contributor restart the child.
         if cleared_active_turn && !sampling_interrupted {
             self.emit_thread_idle_lifecycle_if_idle(idle_cause).await;
@@ -1227,7 +1334,8 @@ impl Session {
             TurnAbortReason::Interrupted | TurnAbortReason::BudgetLimited
         ) && active.as_ref().is_some_and(|turn| {
             turn.task.is_some()
-                || (self.enabled(Feature::WakeOnAgentMessages) && turn.finishing.is_none())
+                || (turn.finishing.is_none()
+                    && (turn.wake_for_async_results || self.enabled(Feature::WakeOnAgentMessages)))
         }) {
             // A message wake can reserve work before registering a task. Mark
             // it interrupted too, but leave a finishing turn's status intact

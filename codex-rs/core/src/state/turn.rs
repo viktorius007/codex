@@ -42,6 +42,8 @@ pub(crate) struct ActiveTurn {
     pub(crate) admitted: bool,
     /// This turn was reserved to wake on agent mail already recorded in history.
     pub(crate) from_recorded_mail: bool,
+    /// An interrupt must suppress follow-up from the asynchronous result that requested this slot.
+    pub(crate) wake_for_async_results: bool,
     pub(crate) task: Option<RunningTask>,
     pub(crate) sampling_interrupt: Option<SamplingInterrupt>,
     /// Present when input admission is closed; cancelled when the final batch is recorded.
@@ -51,7 +53,6 @@ pub(crate) struct ActiveTurn {
     pub(crate) injected_mail_ids: HashSet<ResponseItemId>,
     pub(crate) prompts: Prompts,
     pub(crate) turn_state: Arc<Mutex<TurnState>>,
-    pub(crate) cancelled_before_start: bool,
 }
 
 /// Whether mailbox deliveries should still be folded into the current turn.
@@ -80,13 +81,13 @@ impl Default for ActiveTurn {
             turn_id: None,
             admitted: false,
             from_recorded_mail: false,
+            wake_for_async_results: false,
             task: None,
             sampling_interrupt: None,
             finishing: None,
             injected_mail_ids: HashSet::new(),
             prompts: Prompts::default(),
             turn_state: Arc::new(Mutex::new(TurnState::default())),
-            cancelled_before_start: false,
         }
     }
 }
@@ -125,6 +126,8 @@ pub(crate) struct RunningTask {
     pub(crate) _agent_execution_guard: Option<AgentExecutionGuard>,
     // Drops after the execution permit on abort. The finalizer holds it until the turn clears.
     pub(crate) slot_released: Option<tokio_util::sync::DropGuard>,
+    pub(crate) parent_result_residency_guard:
+        Option<crate::agent::control::ParentResultResidencyGuard>,
     /// Follows the task into whichever finalizer claims its terminal event.
     pub(crate) outcome_handoff: Option<TaskTrackerToken>,
     pub(crate) _diagnostics_guard: GaugeGuard,
@@ -139,6 +142,8 @@ pub(crate) struct TurnState {
     pending_elicitations: HashMap<(String, RequestId), oneshot::Sender<ElicitationResponse>>,
     pending_dynamic_tools: HashMap<String, oneshot::Sender<DynamicToolCallResult>>,
     pub(crate) pending_input: TurnInputQueue,
+    /// Automatic admission denied these results for this turn.
+    pub(crate) deferred_async_results: Vec<u64>,
     mailbox_delivery_phase: MailboxDeliveryPhase,
     pub(crate) tool_calls: u64,
     pub(crate) has_memory_citation: bool,

@@ -150,6 +150,9 @@ impl ThreadManagerState {
                 .registry
                 .save_evicted_environments(thread_id, environments);
             let removed = threads.remove(&thread_id).is_some();
+            if removed {
+                super::cancel_parent_result_residency(&thread);
+            }
             runtime.residency.remove(thread_id);
             teardown.complete();
             Ok(if removed {

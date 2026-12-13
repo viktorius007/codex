@@ -27,6 +27,7 @@ use codex_prompts::ResolvedMultiAgentMessages;
 use codex_protocol::AgentPath;
 use codex_protocol::error::CodexErr;
 use codex_protocol::openai_models::ReasoningEffort;
+use codex_protocol::protocol::MultiAgentVersion;
 use codex_protocol::protocol::SessionSource;
 use codex_protocol::protocol::SubAgentSource;
 use codex_tool_call_id::ToolCallId;
@@ -247,10 +248,11 @@ pub(crate) async fn prepare(
                 multi_agent_v2_usage_hints,
                 cyber_access_program: explicit_program_for_spawn(turn),
                 cyber_access_program_source: SpawnProgramSource::ParentTurn,
-                parent_async_result_origin: Some(crate::agent::control::ParentAsyncResultOrigin {
-                    parent_turn_id: turn.sub_id.clone(),
-                    origin: Arc::new(turn.extension_data.snapshot()),
-                }),
+                parent_async_result_origin: (turn.multi_agent_version == MultiAgentVersion::V2)
+                    .then(|| crate::agent::control::ParentAsyncResultOrigin {
+                        parent_turn_id: turn.sub_id.clone(),
+                        origin: Arc::new(turn.extension_data.snapshot()),
+                    }),
             },
         },
         task_name,
