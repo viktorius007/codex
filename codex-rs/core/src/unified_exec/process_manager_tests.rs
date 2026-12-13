@@ -638,6 +638,7 @@ async fn remote_terminal(
         /*metrics_sidecar*/ None,
         Arc::clone(&process.output_handles().output_buffer),
         Arc::new(AtomicBool::new(false)),
+        /*wake_on_exit*/ None,
     );
     let terminal = manager.resolve_terminal(process_id).await.unwrap();
     (context, terminal, observed)
@@ -929,7 +930,7 @@ async fn pruning_does_not_evict_live_process_while_exited_process_is_finalizing(
                 process_id,
                 cwd: cwd.clone(),
                 initial_exec_command_active: Arc::new(AtomicBool::new(false)),
-                wake_on_exit: Arc::new(AtomicBool::new(false)),
+                wake_on_exit: None,
                 hook_command: format!("command-{process_id}"),
                 tty: false,
                 environment_id: codex_exec_server::LOCAL_ENVIRONMENT_ID.to_string(),

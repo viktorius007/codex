@@ -1293,24 +1293,21 @@ async fn background_exec_completion_starts_a_follow_up_turn_without_polling() ->
     let mut builder = test_codex();
     let test = builder.build_with_auto_env(&server).await?;
     let call_id = "uexec-completion-wakeup";
-    let temp_dir = tempfile::tempdir()?;
-    let release_fifo = temp_dir.path().join("release");
-    let mkfifo = std::process::Command::new("mkfifo")
-        .arg(&release_fifo)
-        .status()?;
-    anyhow::ensure!(mkfifo.success(), "mkfifo failed with {mkfifo}");
+    let foreground_call_id = "uexec-completion-foreground";
     let args = json!({
-        "cmd": format!(
-            "printf 'READY\\n'; read release < '{}'; printf 'WAKEUP-COMPLETE'",
-            release_fifo.display()
-        ),
-        "yield_time_ms": 50,
+        "cmd": "while [ ! -f release-command ]; do sleep 0.05; done; printf 'WAKEUP-%s' COMPLETE",
+        "yield_time_ms": 250,
     });
     let request_log = mount_sse_sequence(
         &server,
         vec![
             sse(vec![
                 ev_response_created("resp-1"),
+                ev_function_call(
+                    foreground_call_id,
+                    "exec_command",
+                    &json!({"cmd": "printf 'FOREGROUND-COMPLETE'"}).to_string(),
+                ),
                 ev_function_call(call_id, "exec_command", &serde_json::to_string(&args)?),
                 ev_completed("resp-1"),
             ]),
@@ -1338,11 +1335,31 @@ async fn background_exec_completion_starts_a_follow_up_turn_without_polling() ->
         matches!(event, EventMsg::TurnComplete(_))
     })
     .await;
-    tokio::time::timeout(
-        Duration::from_secs(10),
-        tokio::fs::write(&release_fifo, "release\n"),
-    )
-    .await??;
+    let requests = request_log.requests();
+    assert_eq!(requests.len(), 2);
+    let foreground_output = requests[1].function_call_output(foreground_call_id);
+    let foreground = parse_unified_exec_output(
+        extract_output_text(&foreground_output).context("foreground tool output")?,
+    )?;
+    assert_eq!(
+        (foreground.exit_code, foreground.process_id),
+        (Some(0), None)
+    );
+    let background_output = requests[1].function_call_output(call_id);
+    let background = parse_unified_exec_output(
+        extract_output_text(&background_output).context("background tool output")?,
+    )?;
+    let process_id = background.process_id.context("background session ID")?;
+    assert!(!requests[1].body_contains_text("<exec-command-completed"));
+
+    test.fs()
+        .write_file(
+            &test.workspace_path_uri("release-command")?,
+            b"release\n".to_vec(),
+            Default::default(),
+            /*sandbox*/ None,
+        )
+        .await?;
     wait_for_event(&test.codex, |event| {
         matches!(event, EventMsg::TurnComplete(_))
     })
@@ -1351,8 +1368,17 @@ async fn background_exec_completion_starts_a_follow_up_turn_without_polling() ->
     let requests = request_log.requests();
     assert_eq!(requests.len(), 3, "expected an automatic follow-up request");
     let completion_request = &requests[2];
-    assert!(completion_request.body_contains_text("<exec-command-completed"));
-    assert!(completion_request.body_contains_text(call_id));
+    assert_eq!(
+        completion_request
+            .body_json()
+            .to_string()
+            .matches("<exec-command-completed ")
+            .count(),
+        1,
+    );
+    assert!(completion_request.body_contains_text(&format!(
+        "<exec-command-completed call-id=\"{call_id}\" process-id=\"{process_id}\" exit-code=\"0\">"
+    )));
     assert!(completion_request.body_contains_text("WAKEUP-COMPLETE"));
 
     Ok(())

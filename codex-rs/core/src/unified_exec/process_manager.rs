@@ -286,6 +286,7 @@ struct InitialExecCommandGuard {
     active: Option<Arc<AtomicBool>>,
     metrics_sidecar: Option<PluginMetricsSidecar>,
     collection_finished: CancellationToken,
+    wake_on_exit: Option<Arc<AtomicBool>>,
 }
 
 impl InitialExecCommandGuard {
@@ -307,6 +308,9 @@ impl Drop for InitialExecCommandGuard {
     fn drop(&mut self) {
         if let Some(active) = self.active.as_ref() {
             active.store(false, Ordering::Release);
+        }
+        if let Some(wake_on_exit) = self.wake_on_exit.as_ref() {
+            wake_on_exit.store(false, Ordering::Release);
         }
         self.collection_finished.cancel();
     }
@@ -716,6 +720,7 @@ impl UnifiedExecProcessManager {
             active: None,
             metrics_sidecar,
             collection_finished: process.output_handles().collection_finished.clone(),
+            wake_on_exit: None,
         };
         let mut store = if process_stored {
             tokio::select! {
@@ -730,6 +735,9 @@ impl UnifiedExecProcessManager {
             store = None;
         }
         if stopped || process_stored {
+            let wake_on_exit =
+                (resumable && store.is_some()).then(|| Arc::new(AtomicBool::new(true)));
+            initial_exec_command_guard.wake_on_exit = wake_on_exit.clone();
             let initial_exec_command_active = Arc::new(AtomicBool::new(true));
             initial_exec_command_guard.active = Some(Arc::clone(&initial_exec_command_active));
             Self::handoff_to_exit_watcher(
@@ -755,6 +763,7 @@ impl UnifiedExecProcessManager {
                     .filter(|_| !stopped),
                 Arc::clone(&output_buffer),
                 Arc::clone(&initial_exec_command_active),
+                wake_on_exit,
             );
             if stopped {
                 return Err(UnifiedExecError::Cancelled);
@@ -998,6 +1007,12 @@ impl UnifiedExecProcessManager {
                 .then(|| prepared.cwd.clone()),
         };
 
+        if response.process_id.is_some() {
+            // The watcher now owns completion unless a terminal write_stdin
+            // result disarms it first.
+            initial_exec_command_guard.wake_on_exit = None;
+        }
+
         Ok(response)
     }
 
@@ -1055,7 +1070,7 @@ impl UnifiedExecProcessManager {
                 .ok_or(UnifiedExecError::UnknownProcessId { process_id })?;
             (
                 entry.stdin_approval(context, request.input, strict_auto_review)?,
-                Arc::clone(&entry.wake_on_exit),
+                entry.wake_on_exit.clone(),
             )
         };
         if let Some((approval, approval_reason)) = approval {
@@ -1273,7 +1288,9 @@ impl UnifiedExecProcessManager {
                 .await;
         }
 
-        if response.process_id.is_none() {
+        if response.process_id.is_none()
+            && let Some(wake_on_exit) = wake_on_exit
+        {
             wake_on_exit.store(false, Ordering::Release);
         }
 
@@ -1323,7 +1340,6 @@ impl UnifiedExecProcessManager {
                 entry: Box::new(entry),
             }
         } else {
-            entry.wake_on_exit.store(true, Ordering::Release);
             ProcessStatus::Alive {
                 call_id: entry.call_id.clone(),
                 process_id,
@@ -1387,10 +1403,10 @@ impl UnifiedExecProcessManager {
         metrics_sidecar: Option<PluginMetricsSidecar>,
         output_buffer: Arc<tokio::sync::Mutex<OutputBuffers>>,
         initial_exec_command_active: Arc<AtomicBool>,
+        wake_on_exit: Option<Arc<AtomicBool>>,
     ) {
         let plugin_metrics_sidecar =
             metrics_sidecar.map(|sidecar| Arc::new(std::sync::Mutex::new(Some(sidecar))));
-        let wake_on_exit = Arc::new(AtomicBool::new(false));
         let entry = ProcessEntry {
             process: Arc::clone(&process),
             plugin_metrics_sidecar: plugin_metrics_sidecar.clone(),
@@ -1398,7 +1414,7 @@ impl UnifiedExecProcessManager {
             process_id,
             cwd: cwd.clone(),
             initial_exec_command_active,
-            wake_on_exit: Arc::clone(&wake_on_exit),
+            wake_on_exit: wake_on_exit.clone(),
             hook_command,
             tty,
             environment_id,
