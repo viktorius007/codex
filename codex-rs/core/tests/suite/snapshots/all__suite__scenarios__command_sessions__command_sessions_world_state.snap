@@ -1,6 +1,6 @@
 ---
 source: core/tests/suite/scenarios_command_sessions_tests.rs
-expression: "context_snapshot::format_request_history_snapshot(\"A Code Mode script drops its command handle. WorldState retains it while polling is unavailable, restores it after compaction, preserves exited results, clears drained sessions, and deletes stale handles after restart.\",\n&responses::received_responses_requests(server).await,\n&ContextSnapshotOptions::default().rewrite_known_segments(),)"
+expression: "context_snapshot::format_context_snapshot(\"A Code Mode script drops its command handle. WorldState retains it while polling is unavailable, restores it after compaction, preserves exited results, clears drained sessions, and deletes stale handles after restart.\",\n&requests.iter().map(context_snapshot::SnapshotEntry::body).collect::<Vec<_>>(),\n&ContextSnapshotOptions::default().rewrite_known_segments(),)"
 ---
 Scenario: A Code Mode script drops its command handle. WorldState retains it while polling is unavailable, restores it after compaction, preserves exited results, clears drained sessions, and deletes stale handles after restart.
 
@@ -29,16 +29,16 @@ Scenario: A Code Mode script drops its command handle. WorldState retains it whi
         Deferred tool namespaces:
         - message_user: Ask the user questions.
         </tools>
-03:message/developer:
-    <MULTI_AGENT_ROLE>
-04:message/developer:
-    <MULTI_AGENT_MODE>
-05:message/user:
+03:message/user:
     <ENVIRONMENT_CONTEXT>
+04:message/developer:
+    <MULTI_AGENT_ROLE>
+05:message/developer:
+    <MULTI_AGENT_MODE>
 06:message/user:
     Start the command and print only its output.
 07:configuration_update:reasoning={"effort":"low"}
--- request 2 (turn) --
+-- request 2 (request) --
 08:custom_tool_call/exec:// @exec: {"yield_time_ms": 30000}
     const result = await tools.exec_command({cmd: "while [ ! -f release-command ]; do sleep 0.02; done; prin...inished; exit 7", login: false, yield_time_ms: 250}); [hash=836937cabebedcb5]
     text(result.output);
@@ -48,7 +48,7 @@ Scenario: A Code Mode script drops its command handle. WorldState retains it whi
 
 10:message/developer:
     <command_sessions>running 1000</command_sessions>
--- request 3 (turn) --
+-- request 3 (request) --
 11:message/user:
     Keep the command running.
 
@@ -77,12 +77,12 @@ Scenario: A Code Mode script drops its command handle. WorldState retains it whi
         Deferred tool namespaces:
         - message_user: Ask the user questions.
         </tools>
-03:message/developer:
-    <MULTI_AGENT_ROLE>
-04:message/developer:
-    <MULTI_AGENT_MODE>
-05:message/user:
+03:message/user:
     <ENVIRONMENT_CONTEXT>
+04:message/developer:
+    <MULTI_AGENT_ROLE>
+05:message/developer:
+    <MULTI_AGENT_MODE>
 06:message/user:
     Start the command and print only its output.
 07:configuration_update:reasoning={"effort":"low"}
@@ -111,13 +111,13 @@ Scenario: A Code Mode script drops its command handle. WorldState retains it whi
 16:message/user:
     Check the command while polling is unavailable.
 17:configuration_update:reasoning={"effort":"low"}
--- request 5 (compaction) --
+-- request 5 (request) --
 18:compaction_trigger
 
 ## Window 3 (after request 5: input diverged at item 00, settings changed (model))
--- request 6 (turn) --
-00:additional_tools/developer (3; hash=4a97a2e52d768f86):
-        - namespace/functions; hash=d15cda816acf5849
+-- request 6 (request) --
+00:additional_tools/developer (3; hash=741e73b30f91eeeb):
+        - namespace/functions; hash=2f94177c2d11c836
           - custom/exec
           - function/wait
           - function/request_user_input_async
@@ -144,12 +144,12 @@ Scenario: A Code Mode script drops its command handle. WorldState retains it whi
         Deferred tool namespaces:
         - message_user: Ask the user questions.
         </tools>
-05:message/developer:
-    <MULTI_AGENT_ROLE>
-06:message/developer:
-    <MULTI_AGENT_MODE>
-07:message/user:
+05:message/user:
     <ENVIRONMENT_CONTEXT>
+06:message/developer:
+    <MULTI_AGENT_ROLE>
+07:message/developer:
+    <MULTI_AGENT_MODE>
 08:message/user:
     Check the command while polling is unavailable.
 09:compaction:encrypted=true; chars=18; hash=d39d579de36e4e75
@@ -166,15 +166,15 @@ Scenario: A Code Mode script drops its command handle. WorldState retains it whi
     </model_instructions>
 14:message/user:
     Check the command after compaction with polling restored.
--- request 7 (turn) --
+-- request 7 (request) --
 15:message/developer:
     <command_sessions>exited; poll to collect 1000</command_sessions>
 16:message/user:
     Check the command after it exits.
--- request 8 (turn) --
+-- request 8 (request) --
 17:message/user:
     Collect the final command result.
--- request 9 (turn) --
+-- request 9 (request) --
 18:custom_tool_call/exec:const result = await tools.write_stdin({session_id: 1000, chars: ""}); text({output: result.output, exit_code: result.exit_code});
 19:custom_tool_call_output:Script completed
     Wall time <DURATION> seconds
@@ -182,10 +182,10 @@ Scenario: A Code Mode script drops its command handle. WorldState retains it whi
      | {"output":"finished","exit_code":7}
 20:message/developer:
     <command_sessions>none</command_sessions>
--- request 10 (turn) --
+-- request 10 (request) --
 21:message/user:
     Start another command before restarting.
--- request 11 (turn) --
+-- request 11 (request) --
 22:custom_tool_call/exec:// @exec: {"yield_time_ms": 30000}
     const result = await tools.exec_command({cmd: "while [ ! -f release-second-command ]; do sleep 0.02; don...inished; exit 7", login: false, yield_time_ms: 250}); [hash=f914f064e7e2bfce]
     text(result.output);
@@ -195,7 +195,7 @@ Scenario: A Code Mode script drops its command handle. WorldState retains it whi
 
 24:message/developer:
     <command_sessions>running 1001</command_sessions>
--- request 12 (turn) --
+-- request 12 (request) --
 25:message/developer:
     <command_sessions>none</command_sessions>
 26:message/user:

@@ -20,12 +20,12 @@ Scenario: Remote board tools and active-turn notifications share the existing se
         Deferred tool namespaces:
         - message_user: Ask the user questions.
         </tools>
-04:message/developer:
-    <MULTI_AGENT_ROLE>
-05:message/developer:
-    <MULTI_AGENT_MODE>
-06:message/user:
+04:message/user:
     <ENVIRONMENT_CONTEXT>
+05:message/developer:
+    <MULTI_AGENT_ROLE>
+06:message/developer:
+    <MULTI_AGENT_MODE>
 07:message/user:
     Post the remote decision.
 -- request 2 (request) --

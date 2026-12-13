@@ -30,12 +30,12 @@ Scenario: Astra compacts a completed launch-notes turn in the background. The us
         - message_user: Ask the user questions.
         </tools>
     [03] install_budget: 400 tokens remain.
-03:message/developer:
-    <MULTI_AGENT_ROLE>
-04:message/developer:
-    <MULTI_AGENT_MODE>
-05:message/user:
+03:message/user:
     <ENVIRONMENT_CONTEXT>
+04:message/developer:
+    <MULTI_AGENT_ROLE>
+05:message/developer:
+    <MULTI_AGENT_MODE>
 06:message/user:
     Draft the launch notes.
 07:message/developer:
@@ -72,12 +72,12 @@ Scenario: Astra compacts a completed launch-notes turn in the background. The us
         - message_user: Ask the user questions.
         </tools>
     [03] install_budget: 400 tokens remain.
-03:message/developer:
-    <MULTI_AGENT_ROLE>
-04:message/developer:
-    <MULTI_AGENT_MODE>
-05:message/user:
+03:message/user:
     <ENVIRONMENT_CONTEXT>
+04:message/developer:
+    <MULTI_AGENT_ROLE>
+05:message/developer:
+    <MULTI_AGENT_MODE>
 06:message/user:
     Draft the launch notes.
 07:message/developer:
@@ -121,12 +121,12 @@ Scenario: Astra compacts a completed launch-notes turn in the background. The us
         - message_user: Ask the user questions.
         </tools>
     [03] install_budget: 400 tokens remain.
-05:message/developer:
-    <MULTI_AGENT_ROLE>
-06:message/developer:
-    <MULTI_AGENT_MODE>
-07:message/user:
+05:message/user:
     <ENVIRONMENT_CONTEXT>
+06:message/developer:
+    <MULTI_AGENT_ROLE>
+07:message/developer:
+    <MULTI_AGENT_MODE>
 08:message/developer[3]:
     [01] <COLLABORATION_MODE>
     [02] cutoff_budget: 350 tokens remain.

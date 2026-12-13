@@ -16,8 +16,8 @@ Settings:
   text: {"verbosity":"low"}
   tool_choice: "auto"
 -- request 1 (turn) --
-00:additional_tools/developer (4; hash=9c0d08dcb01fe65a):
-        - namespace/functions; hash=96636d25dfff0735
+00:additional_tools/developer (4; hash=2a35cd2416a04170):
+        - namespace/functions; hash=59fb8a7fa30d0e61
           - function/exec_command
           - function/write_stdin
           - function/list_mcp_resources

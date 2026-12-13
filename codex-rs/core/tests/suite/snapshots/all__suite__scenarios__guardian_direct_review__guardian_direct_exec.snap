@@ -1,6 +1,5 @@
 ---
 source: core/tests/suite/scenarios_guardian_direct_review.rs
-assertion_line: 256
 expression: snapshot
 ---
 Scenario: Sequential direct Guardian reviews of recorded exec calls on the same thread.

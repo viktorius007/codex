@@ -29,11 +29,7 @@ Scenario: Core renders the host's roster with native World State cadence. Compac
         Deferred tool namespaces:
         - message_user: Ask the user questions.
         </tools>
-03:message/developer:
-    <MULTI_AGENT_ROLE>
-04:message/developer:
-    <MULTI_AGENT_MODE>
-05:message/user:
+03:message/user:
     <environment_context>
       <cwd><CWD></cwd>
       <shell><HOST_SHELL></shell>
@@ -44,6 +40,10 @@ Scenario: Core renders the host's roster with native World State cadence. Compac
         <agent name="/root/release" />
       </subagents>
     </environment_context>
+04:message/developer:
+    <MULTI_AGENT_ROLE>
+05:message/developer:
+    <MULTI_AGENT_MODE>
 06:message/user:
     Start planning the release.
 07:message/developer:
@@ -93,11 +93,7 @@ Scenario: Core renders the host's roster with native World State cadence. Compac
         Deferred tool namespaces:
         - message_user: Ask the user questions.
         </tools>
-05:message/developer:
-    <MULTI_AGENT_ROLE>
-06:message/developer:
-    <MULTI_AGENT_MODE>
-07:message/user:
+05:message/user:
     <environment_context>
       <cwd><CWD></cwd>
       <shell><HOST_SHELL></shell>
@@ -109,6 +105,10 @@ Scenario: Core renders the host's roster with native World State cadence. Compac
         <agent name="/root/testing" />
       </subagents>
     </environment_context>
+06:message/developer:
+    <MULTI_AGENT_ROLE>
+07:message/developer:
+    <MULTI_AGENT_MODE>
 08:message/user:
     Check the release plan.
 09:compaction:encrypted=true; chars=25; hash=455278c90f6b4d93

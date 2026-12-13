@@ -1,6 +1,5 @@
 ---
 source: core/tests/suite/scenarios_turn_input_agent_message.rs
-assertion_line: 198
 expression: "context_snapshot::format_context_snapshot(\"Agent follow-ups interrupt at a reasoning boundary, preserve encrypted input, and start a new turn when not consumed before the final answer completes.\",\n&entries, &ContextSnapshotOptions::default().rewrite_known_segments(),)"
 ---
 Scenario: Agent follow-ups interrupt at a reasoning boundary, preserve encrypted input, and start a new turn when not consumed before the final answer completes.
@@ -11,12 +10,12 @@ Scenario: Agent follow-ups interrupt at a reasoning boundary, preserve encrypted
     <MODEL_INSTRUCTIONS>
 01:message/developer:
     <PERMISSIONS_INSTRUCTIONS>
-02:message/developer:
-    <MULTI_AGENT_ROLE>
-03:message/developer:
-    <MULTI_AGENT_MODE>
-04:message/user:
+02:message/user:
     <ENVIRONMENT_CONTEXT>
+03:message/developer:
+    <MULTI_AGENT_ROLE>
+04:message/developer:
+    <MULTI_AGENT_MODE>
 05:agent_message
 06:agent_message
 -- request 2 (request) --

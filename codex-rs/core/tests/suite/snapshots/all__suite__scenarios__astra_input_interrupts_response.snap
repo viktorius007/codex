@@ -29,12 +29,12 @@ Scenario: Astra receives new user input after its unfinished response is interru
         Deferred tool namespaces:
         - message_user: Ask the user questions.
         </tools>
-03:message/developer:
-    <MULTI_AGENT_ROLE>
-04:message/developer:
-    <MULTI_AGENT_MODE>
-05:message/user:
+03:message/user:
     <ENVIRONMENT_CONTEXT>
+04:message/developer:
+    <MULTI_AGENT_ROLE>
+05:message/developer:
+    <MULTI_AGENT_MODE>
 06:message/user:
     Draft a launch update.
 07:configuration_update:reasoning={"effort":"low"}

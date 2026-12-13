@@ -1,6 +1,5 @@
 ---
 source: core/tests/suite/scenarios_guardian_direct_mcp.rs
-assertion_line: 174
 expression: snapshot
 ---
 Scenario: A live MCP denial and a direct approval render the same action; neither dispatches the tool.

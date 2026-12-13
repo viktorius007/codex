@@ -10,10 +10,10 @@ Scenario: Injected agent messages enter idle history, interrupt active sampling,
     <MODEL_INSTRUCTIONS>
 01:message/developer:
     <PERMISSIONS_INSTRUCTIONS>
-02:message/developer:
-    <MULTI_AGENT_MODE>
-03:message/user:
+02:message/user:
     <ENVIRONMENT_CONTEXT>
+03:message/developer:
+    <MULTI_AGENT_MODE>
 04:agent_message
 05:message/user:
     Plan the next action.

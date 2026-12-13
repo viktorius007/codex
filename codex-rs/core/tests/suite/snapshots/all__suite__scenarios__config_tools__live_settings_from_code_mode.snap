@@ -31,12 +31,12 @@ Scenario: One approval changes both settings for this turn and later turns in th
         - codex_settings: Inspect your Codex settings, including reasoning effort and subagent concurrency. Propose changes for the user to approve.
         - message_user: Ask the user questions.
         </tools>
-03:message/developer:
-    <MULTI_AGENT_ROLE>
-04:message/developer:
-    <MULTI_AGENT_MODE>
-05:message/user:
+03:message/user:
     <ENVIRONMENT_CONTEXT>
+04:message/developer:
+    <MULTI_AGENT_ROLE>
+05:message/developer:
+    <MULTI_AGENT_MODE>
 06:message/user:
     Use high effort and allow eight helpers for this session.
 07:configuration_update:reasoning={"effort":"medium"}

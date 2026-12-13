@@ -30,12 +30,12 @@ Scenario: Astra loads the explicitly selected env-04 skill, reads Cloud instruct
         - message_user: Ask the user questions.
         </tools>
     [03] <SKILLS_INSTRUCTIONS>
-03:message/developer:
-    <MULTI_AGENT_ROLE>
-04:message/developer:
-    <MULTI_AGENT_MODE>
-05:message/user:
+03:message/user:
     <ENVIRONMENT_CONTEXT>
+04:message/developer:
+    <MULTI_AGENT_ROLE>
+05:message/developer:
+    <MULTI_AGENT_MODE>
 06:message/user:
     Follow [$deploy](skill://executor-04/deploy/SKILL.md). Read the review and deployment instructions, find...nstallations, then read the instructions from env-04. [hash=4a1e6a02ee134811]
 07:message/user:

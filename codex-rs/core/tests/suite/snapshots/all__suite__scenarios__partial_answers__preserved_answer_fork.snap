@@ -41,12 +41,12 @@ Scenario: A worker inherits the parent prefix, then receives its own window hint
 03:function_call_output/agent.thread_hint:Agent name: /root
     First context window id: <UUID 1>
     Current context window id: <UUID 1>
-04:message/developer:
-    <MULTI_AGENT_ROLE>
-05:message/developer:
-    <MULTI_AGENT_MODE>
-06:message/user:
+04:message/user:
     <ENVIRONMENT_CONTEXT>
+05:message/developer:
+    <MULTI_AGENT_ROLE>
+06:message/developer:
+    <MULTI_AGENT_MODE>
 07:message/user:
     Give me both results.
 -- request 2 (turn) --
@@ -99,12 +99,12 @@ Scenario: A worker inherits the parent prefix, then receives its own window hint
 03:function_call_output/agent.thread_hint:Agent name: /root
     First context window id: <UUID 1>
     Current context window id: <UUID 1>
-04:message/developer:
-    <MULTI_AGENT_ROLE>
-05:message/developer:
-    <MULTI_AGENT_MODE>
-06:message/user:
+04:message/user:
     <ENVIRONMENT_CONTEXT>
+05:message/developer:
+    <MULTI_AGENT_ROLE>
+06:message/developer:
+    <MULTI_AGENT_MODE>
 07:message/user:
     Give me both results.
 08:message/assistant:

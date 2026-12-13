@@ -14,12 +14,12 @@ Scenario: Both Guardian reviews contain the encrypted parent reply exactly once.
         Deferred tool namespaces:
         - message_user: Ask the user questions.
         </tools>
-02:message/developer:
-    <MULTI_AGENT_ROLE>
-03:message/developer:
-    <MULTI_AGENT_MODE>
-04:message/user:
+02:message/user:
     <ENVIRONMENT_CONTEXT>
+03:message/developer:
+    <MULTI_AGENT_ROLE>
+04:message/developer:
+    <MULTI_AGENT_MODE>
 05:message/user:
     Check the change after the parent confirms the exact action.
 -- request 2 (turn) --
@@ -109,12 +109,12 @@ Scenario: Both Guardian reviews contain the encrypted parent reply exactly once.
         Deferred tool namespaces:
         - message_user: Ask the user questions.
         </tools>
-02:message/developer:
-    <MULTI_AGENT_ROLE>
-03:message/developer:
-    <MULTI_AGENT_MODE>
-04:message/user:
+02:message/user:
     <ENVIRONMENT_CONTEXT>
+03:message/developer:
+    <MULTI_AGENT_ROLE>
+04:message/developer:
+    <MULTI_AGENT_MODE>
 05:message/user:
     Check the change after the parent confirms the exact action.
 06:message/assistant:
@@ -237,12 +237,12 @@ Scenario: Both Guardian reviews contain the encrypted parent reply exactly once.
         Deferred tool namespaces:
         - message_user: Ask the user questions.
         </tools>
-02:message/developer:
-    <MULTI_AGENT_ROLE>
-03:message/developer:
-    <MULTI_AGENT_MODE>
-04:message/user:
+02:message/user:
     <ENVIRONMENT_CONTEXT>
+03:message/developer:
+    <MULTI_AGENT_ROLE>
+04:message/developer:
+    <MULTI_AGENT_MODE>
 05:message/user:
     Check the change after the parent confirms the exact action.
 06:message/assistant:

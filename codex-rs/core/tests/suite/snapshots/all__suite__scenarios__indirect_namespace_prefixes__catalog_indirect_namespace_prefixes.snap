@@ -28,12 +28,12 @@ Settings:
         Deferred tool namespaces:
         - message_user: Ask the user questions.
         </tools>
-02:message/developer:
-    <MULTI_AGENT_ROLE>
-03:message/developer:
-    <MULTI_AGENT_MODE>
-04:message/user:
+02:message/user:
     <ENVIRONMENT_CONTEXT>
+03:message/developer:
+    <MULTI_AGENT_ROLE>
+04:message/developer:
+    <MULTI_AGENT_MODE>
 05:message/user:
     Find echo, call it, and list the agents.
 -- request 2 (turn) --
@@ -63,12 +63,12 @@ Settings: relative to window 1
         Deferred tool namespaces:
         - message_user: Ask the user questions.
         </tools>
-02:message/developer:
-    <MULTI_AGENT_ROLE>
-03:message/developer:
-    <MULTI_AGENT_MODE>
-04:message/user:
+02:message/user:
     <ENVIRONMENT_CONTEXT>
+03:message/developer:
+    <MULTI_AGENT_ROLE>
+04:message/developer:
+    <MULTI_AGENT_MODE>
 05:message/user:
     Find echo, call it, and list the agents.
 06:custom_tool_call/exec:

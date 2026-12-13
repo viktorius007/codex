@@ -6,8 +6,8 @@ Scenario: Permission discovery preserves legacy output, exposes reply-only acces
 
 ## Window 1
 -- request 1 (request) --
-00:additional_tools/developer (4; hash=22a83464959b9eb6):
-        - namespace/functions; hash=0fd0b8b78d51899b
+00:additional_tools/developer (4; hash=4dc68a02fe3710f0):
+        - namespace/functions; hash=e1a7eef3b88a3b6f
           - function/exec_command
           - function/write_stdin
           - function/request_user_input_async
@@ -42,12 +42,12 @@ Scenario: Permission discovery preserves legacy output, exposes reply-only acces
         Deferred tool namespaces:
         - message_user: Ask the user questions.
         </tools>
-03:message/developer:
-    <MULTI_AGENT_ROLE>
-04:message/developer:
-    <MULTI_AGENT_MODE>
-05:message/user:
+03:message/user:
     <ENVIRONMENT_CONTEXT>
+04:message/developer:
+    <MULTI_AGENT_ROLE>
+05:message/developer:
+    <MULTI_AGENT_MODE>
 06:message/user:
     Check board permissions, try publishing, then ask a question in the existing thread.
 07:configuration_update:reasoning={"effort":"low"}

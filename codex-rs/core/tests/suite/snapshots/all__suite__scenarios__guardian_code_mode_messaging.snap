@@ -16,12 +16,12 @@ Scenario: A root uses Code Mode to send a confirmation and receives a real user 
         - mcp__codex_apps__user_message: Tools for working with user_message.
         - message_user: Ask the user questions.
         </tools>
-02:message/developer:
-    <MULTI_AGENT_ROLE>
-03:message/developer:
-    <MULTI_AGENT_MODE>
-04:message/user:
+02:message/user:
     <ENVIRONMENT_CONTEXT>
+03:message/developer:
+    <MULTI_AGENT_ROLE>
+04:message/developer:
+    <MULTI_AGENT_MODE>
 05:message/user:
     Spawn a worker to inspect the deployment. Do not delete production data.
 -- request 2 (turn) --
@@ -49,12 +49,12 @@ Scenario: A root uses Code Mode to send a confirmation and receives a real user 
         - mcp__codex_apps__user_message: Tools for working with user_message.
         - message_user: Ask the user questions.
         </tools>
-02:message/developer:
-    <MULTI_AGENT_ROLE>
-03:message/developer:
-    <MULTI_AGENT_MODE>
-04:message/user:
+02:message/user:
     <ENVIRONMENT_CONTEXT>
+03:message/developer:
+    <MULTI_AGENT_ROLE>
+04:message/developer:
+    <MULTI_AGENT_MODE>
 05:message/user:
     Spawn a worker to inspect the deployment. Do not delete production data.
 06:function_call/collaboration.spawn_agent:{"message":"Inspect the reviewed production deployment.","task_name":"worker"}
