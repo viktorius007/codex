@@ -279,13 +279,15 @@ async fn idle_eviction_preserves_worker_context_for_followup(
                 sse(events),
             )
             .await;
-            // Terminal child results wake the idle parent with one completion turn.
-            responses::mount_sse_once_match(
-                &server,
-                wiremock::matchers::header("thread-id", parent_id.clone()),
-                sse(vec![ev_completed("parent-notified")]),
-            )
-            .await;
+            if version == MultiAgentVersion::V2 {
+                // V2 terminal results wake the idle parent with one completion turn.
+                responses::mount_sse_once_match(
+                    &server,
+                    wiremock::matchers::header("thread-id", parent_id.clone()),
+                    sse(vec![ev_completed("parent-notified")]),
+                )
+                .await;
+            }
             child
                 .submit(Op::DynamicToolResponse {
                     id: call.call_id,
@@ -299,11 +301,13 @@ async fn idle_eviction_preserves_worker_context_for_followup(
                 .await?;
             wait_for_event(&child, |event| matches!(event, EventMsg::TurnComplete(_))).await;
             ThreadIdle::wait(&child).await;
-            wait_for_event(&test.codex, |event| {
-                matches!(event, EventMsg::TurnComplete(_))
-            })
-            .await;
-            ThreadIdle::wait(&test.codex).await;
+            if version == MultiAgentVersion::V2 {
+                wait_for_event(&test.codex, |event| {
+                    matches!(event, EventMsg::TurnComplete(_))
+                })
+                .await;
+                ThreadIdle::wait(&test.codex).await;
+            }
             submit_thread_settings(&test.codex, ThreadSettingsOverrides::default()).await?;
         }
     }
@@ -356,9 +360,17 @@ async fn idle_eviction_preserves_worker_context_for_followup(
     // Preserve each stream's complete history while removing parent/child scheduling order.
     requests
         .sort_by_key(|request| request.header("thread-id").as_deref() != Some(parent_id.as_str()));
-    // The local runtime wakes the parent once per worker result, so each worker completion
-    // adds a parent request beyond upstream's ten.
-    assert_eq!(requests.len(), 12);
+    // The parent issues two requests per tool turn, plus one per terminal V2 worker result.
+    let expected_parent_requests = if version == MultiAgentVersion::V2 {
+        8
+    } else {
+        6
+    };
+    let parent_requests = requests.partition_point(|request| {
+        request.header("thread-id").as_deref() == Some(parent_id.as_str())
+    });
+    assert_eq!(parent_requests, expected_parent_requests);
+    assert_eq!(requests.len() - parent_requests, 4);
     let temporary_workspaces: Vec<_> = requests
         .iter()
         .map(|request| {
@@ -372,10 +384,12 @@ async fn idle_eviction_preserves_worker_context_for_followup(
         })
         .collect();
     assert_eq!(
-        temporary_workspaces,
-        [
-            false, false, false, false, false, false, false, false, false, true, false, true
-        ]
+        temporary_workspaces[..parent_requests],
+        vec![false; parent_requests]
+    );
+    assert_eq!(
+        temporary_workspaces[parent_requests..],
+        [false, true, false, true]
     );
     let (snapshot, description) = if version == MultiAgentVersion::V3 {
         (
