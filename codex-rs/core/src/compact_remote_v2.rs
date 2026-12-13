@@ -6,6 +6,7 @@ use crate::compact_retained_tool_outputs::is_retained_tool_output;
 use crate::session::FileAudioDurations;
 
 use crate::Prompt;
+use crate::cache_diagnostics::CacheDiagnosticAttemptSequencer;
 use crate::client::ModelClientSession;
 use crate::client::ResponsesHttpExecutor;
 use crate::client::ResponsesTurnState;
@@ -316,6 +317,7 @@ async fn run_remote_compaction_request_v2(
     submitted_audio: Option<&crate::context_manager::rejected_audio::SubmittedFileAudio>,
 ) -> CodexResult<RemoteCompactionV2Output> {
     let turn_context = &step_context.turn;
+    let diagnostic_attempts = CacheDiagnosticAttemptSequencer::default();
     let (client_session, phase) = match transport {
         CompactionRequestTransport::Background(turn_state, auth_owner) => {
             let settings = &step_context.settings;
@@ -341,6 +343,7 @@ async fn run_remote_compaction_request_v2(
                 },
                 responses_metadata,
                 &trace,
+                &diagnostic_attempts,
             );
             let stream = tokio::select! {
                 biased;
@@ -380,6 +383,7 @@ async fn run_remote_compaction_request_v2(
             },
             responses_metadata,
             &trace,
+            &diagnostic_attempts,
         );
         let result = match request
             .open(

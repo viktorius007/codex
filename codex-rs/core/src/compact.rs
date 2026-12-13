@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use crate::Prompt;
+use crate::cache_diagnostics::CacheDiagnosticAttemptSequencer;
 use crate::client::ModelClientSession;
 use crate::client::SamplingOptions;
 use crate::client_common::ResponseEvent;
@@ -308,6 +309,7 @@ async fn run_compact_task_inner_impl(
     // Reuse one client session so turn-scoped state (sticky routing and websocket incremental
     // request tracking) survives retries within this compact turn.
     let mut client_session = sess.services.model_client.new_session();
+    let diagnostic_attempts = CacheDiagnosticAttemptSequencer::default();
     let compaction_response = loop {
         // Clone is required because of the loop
         let mut turn_input = history
@@ -362,6 +364,7 @@ async fn run_compact_task_inner_impl(
                 &responses_metadata,
                 &prompt,
                 compaction_metadata.phase(),
+                &diagnostic_attempts,
             )
             .await;
             if budget_audio
@@ -901,6 +904,7 @@ async fn drain_to_completed(
     responses_metadata: &CodexResponsesMetadata,
     prompt: &Arc<Prompt>,
     phase: CompactionPhase,
+    diagnostic_attempts: &CacheDiagnosticAttemptSequencer,
 ) -> CodexResult<CompactionResponse> {
     let turn_context = step_context.turn.as_ref();
     let mut includes_reasoning = turn_context.model_info().use_responses_lite;
@@ -929,6 +933,7 @@ async fn drain_to_completed(
                 // Rollout tracing currently models remote compaction only; local compaction streams
                 // are left untraced until the reducer has a first-class local compaction lifecycle.
                 &InferenceTraceContext::disabled(),
+                diagnostic_attempts,
             ),
         )
         .or_cancel(cancellation)

@@ -49,6 +49,7 @@ CONTINUATION_DROP_REASONS = {
     "inputShorterThanPrevious",
     "inputPrefixMismatch",
     "emptyPreviousResponseId",
+    "guardianReplay",
 }
 
 # Sentinel distinguishing "field absent" (no report change) from "field
