@@ -1,9 +1,16 @@
 //! Exercises board tools through the runtime, including resume and native mailbox notifications.
 
+use std::sync::Arc;
+
 use anyhow::Context;
 use codex_core::SleepFuture;
 use codex_core::SleepRequest;
+use codex_core::StartIfIdleSubmission;
 use codex_core::TurnInputRequest;
+use codex_extension_api::ExtensionFuture;
+use codex_extension_api::ExtensionRegistryBuilder;
+use codex_extension_api::TurnLifecycleContributor;
+use codex_extension_api::TurnStopInput;
 use codex_features::Feature;
 use codex_message_board::PostMetadata;
 use codex_protocol::items::TurnItem;
@@ -11,6 +18,7 @@ use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::MultiAgentVersion;
 use codex_protocol::protocol::ThreadSettingsOverrides;
 use codex_protocol::user_input::UserInput;
+use core_test_support::ThreadIdle;
 use core_test_support::context_snapshot;
 use core_test_support::context_snapshot::ContextSnapshotOptions;
 use core_test_support::context_snapshot::SnapshotEntry;
@@ -30,6 +38,7 @@ use core_test_support::wait_for_event_match;
 use pretty_assertions::assert_eq;
 use serde_json::Value;
 use serde_json::json;
+use tokio::sync::Notify;
 use tokio::sync::oneshot;
 
 #[path = "scenarios_agent_message_board_http.rs"]
@@ -402,6 +411,19 @@ async fn board_is_shared_with_children_and_queues_idle_notices(
     Ok(())
 }
 
+#[derive(Default)]
+struct WorkerTerminalGate(Notify);
+
+impl TurnLifecycleContributor for WorkerTerminalGate {
+    fn on_turn_stop<'a>(&'a self, input: TurnStopInput<'a>) -> ExtensionFuture<'a, ()> {
+        Box::pin(async move {
+            if input.thread_store.level_id() != input.session_store.level_id() {
+                self.0.notified().await;
+            }
+        })
+    }
+}
+
 #[test_case::test_case(false, "Finished."; "before_final")]
 #[test_case::test_case(true, "Finished."; "after_final")]
 #[test_case::test_case(false, ""; "before_empty_final")]
@@ -446,6 +468,8 @@ async fn board_notifications_do_not_reopen_a_final_answer(
         )),
         response(done()),
         response(done()),
+        // The worker's startup result wakes the idle root before the board scenario begins.
+        response(done()),
         vec![
             StreamingSseChunk {
                 gate: None,
@@ -468,11 +492,17 @@ async fn board_notifications_do_not_reopen_a_final_answer(
         // Native mail is drained after the new task's first model step.
         response(tool("next-step", "get_channels", json!({}))),
         response(done()),
+        response(done()),
     ])
     .await;
     let server = responses::start_mock_server().await;
     let base_url = format!("{}/v1", streaming.uri());
+    let worker_terminal = Arc::new(WorkerTerminalGate::default());
+    let mut extensions = ExtensionRegistryBuilder::new();
+    extensions.turn_lifecycle_contributor(worker_terminal.clone());
+    extensions.thread_lifecycle_contributor(Arc::new(ThreadIdle));
     let root = test_codex()
+        .with_extensions(Arc::new(extensions.build()))
         .with_config(move |config| {
             configure(config);
             config.model_provider.base_url = Some(base_url);
@@ -496,21 +526,31 @@ async fn board_notifications_do_not_reopen_a_final_answer(
         .find(|id| *id != root.session_configured.thread_id)
         .context("child runtime")?;
     let child = root.thread_manager.get_thread(child_id).await?;
-    wait_for_event(&child, |event| matches!(event, EventMsg::TurnComplete(_))).await;
+    ThreadIdle::wait(&root.codex).await;
+    worker_terminal.0.notify_one();
+    ThreadIdle::wait(&child).await;
+    wait_for_event(&root.codex, |event| {
+        matches!(event, EventMsg::TurnComplete(_))
+    })
+    .await;
+    ThreadIdle::wait(&root.codex).await;
+    assert_eq!(streaming.requests().await.len(), 5);
 
-    root.codex
-        .start_or_steer_turn(TurnInputRequest::user_input(vec![UserInput::Text {
+    let StartIfIdleSubmission::Started {
+        turn_id: target_turn,
+        root_turn_id: _,
+    } = root
+        .codex
+        .start_turn_if_idle(TurnInputRequest::user_input(vec![UserInput::Text {
             text: "Finish your answer.".into(),
             text_elements: vec![],
         }]))
-        .await?;
-    let target_turn = wait_for_event_match(&root.codex, |event| match event {
-        EventMsg::TurnStarted(event) => Some(event.turn_id.clone()),
-        _ => None,
-    })
-    .await;
+        .await?
+    else {
+        anyhow::bail!("root should start an idle turn for the final answer");
+    };
     wait_for_event(&root.codex, |event| match event {
-        EventMsg::ItemStarted(event) => match &event.item {
+        EventMsg::ItemStarted(event) if event.turn_id == target_turn => match &event.item {
             TurnItem::AgentMessage(message) => {
                 message.id
                     == if after_final {
@@ -531,7 +571,7 @@ async fn board_notifications_do_not_reopen_a_final_answer(
         }]))
         .await?;
     // The child's follow-up confirms fanout completed, but its final would separately notify root.
-    streaming.wait_for_request_count(/*count*/ 7).await;
+    streaming.wait_for_request_count(/*count*/ 8).await;
     let requests = streaming.requests().await;
     let request: Value = serde_json::from_slice(requests.last().context("child follow-up")?)?;
     let post = request["input"]
@@ -543,14 +583,16 @@ async fn board_notifications_do_not_reopen_a_final_answer(
     let post: PostMetadata = serde_json::from_str(post["output"].as_str().context("post output")?)?;
     assert_eq!(post.author.as_str(), "/root/worker");
     release_final.send(()).expect("release root response");
-    wait_for_event(&root.codex, |event| {
-        matches!(event, EventMsg::TurnComplete(_))
-    })
+    wait_for_event(
+        &root.codex,
+        |event| matches!(event, EventMsg::TurnComplete(done) if done.turn_id == target_turn),
+    )
     .await;
-    release_child.send(()).expect("release child response");
-    wait_for_event(&child, |event| matches!(event, EventMsg::TurnComplete(_))).await;
+    ThreadIdle::wait(&root.codex).await;
 
-    root.submit_turn("Start another turn.").await?;
+    // The child's final answer would wake the root independently of the board notice.
+    root.submit_text_turn("Start another turn.").await?;
+    ThreadIdle::wait(&root.codex).await;
 
     let requests = streaming
         .requests()
@@ -581,6 +623,15 @@ async fn board_notifications_do_not_reopen_a_final_answer(
             notified
         );
     }
+    release_child.send(()).expect("release child response");
+    worker_terminal.0.notify_one();
+    ThreadIdle::wait(&child).await;
+    wait_for_event(&root.codex, |event| {
+        matches!(event, EventMsg::TurnComplete(_))
+    })
+    .await;
+    ThreadIdle::wait(&root.codex).await;
+    assert_eq!(streaming.requests().await.len(), 11);
     child.shutdown_and_wait().await?;
     root.codex.shutdown_and_wait().await?;
     streaming.shutdown().await;
