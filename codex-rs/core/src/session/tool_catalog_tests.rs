@@ -108,7 +108,10 @@ fn persisted_tool_catalog_events(items: &[RolloutItem]) -> Vec<serde_json::Value
     items
         .iter()
         .filter_map(|item| match item {
-            RolloutItem::EventMsg(EventMsg::ToolCatalogChanged(event)) => Some(
+            RolloutItem::EventMsg {
+                event: EventMsg::ToolCatalogChanged(event),
+                ..
+            } => Some(
                 serde_json::to_value(EventMsg::ToolCatalogChanged(event.clone()))
                     .expect("catalog event should serialize"),
             ),

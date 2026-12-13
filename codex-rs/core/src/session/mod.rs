@@ -2022,8 +2022,8 @@ impl Session {
                 let turn_context = self.new_default_turn().await;
                 let rollout_items = resumed_history.history;
                 self.state.lock().await.last_tool_catalog_digest =
-                    rollout_items.iter().rev().find_map(|item| match item {
-                        RolloutItem::EventMsg(EventMsg::ToolCatalogChanged(event)) => {
+                    rollout_items.iter().rev().find_map(|item| match item.event_msg() {
+                        Some(EventMsg::ToolCatalogChanged(event)) => {
                             Some(crate::tools::router::ToolCatalogDigest {
                                 catalog: event.current_digest.clone(),
                                 by_tool: None,
@@ -6054,8 +6054,8 @@ impl Session {
         // Keep the initial-context grouping within each fragment run, but never across an item.
         loop {
             let mut next_item = None;
-            // Render the active mode after the usage hint so it can override that hint.
-            let mut initial_multi_agent_usage_hint = None;
+            // Keep shared user context ahead of the instructions specific to this agent.
+            let mut multi_agent_role = None;
             let mut initial_multi_agent_mode = None;
             let mut managed_developer_instructions = None;
             for update in context.by_ref() {
@@ -6085,7 +6085,7 @@ impl Session {
                     "developer"
                         if fragment.markers().0 == MultiAgentRoleInstructions::type_markers().0 =>
                     {
-                        standalone_items.push(fragment.render_fragment().into());
+                        multi_agent_role = Some(fragment);
                     }
                     "developer"
                         if update.placement == Placement::Standalone
@@ -6118,6 +6118,16 @@ impl Session {
                 items.push(developer_message);
             }
             items.append(&mut standalone_items);
+            if let Some(contextual_user_message) =
+                crate::context_manager::updates::build_rendered_message(std::mem::take(
+                    &mut contextual_user_sections,
+                ))
+            {
+                items.push(contextual_user_message);
+            }
+            if let Some(fragment) = multi_agent_role {
+                items.push(fragment.render_fragment().into());
+            }
             if let Some(initial_multi_agent_mode) = initial_multi_agent_mode
                 && let Some(message) =
                     crate::context_manager::updates::build_rendered_message(vec![
