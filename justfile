@@ -7,7 +7,6 @@ set windows-shell := ["python", "-c", 'import os, runpy; runpy.run_path(os.envir
 
 rust_min_stack := "8388608" # 8 MiB
 python := if os_family() == "windows" { "python" } else { "python3" }
-rusty_v8_cache := env_var("HOME") / ".cache/rusty-v8-codex"
 rusty_v8_target := if os() == "macos" { arch() + "-apple-darwin" } else { arch() + "-unknown-linux-gnu" }
 
 # Display help
@@ -46,7 +45,7 @@ assemble-codex-package *args:
 # Build the local CLI package; installing it machine-wide needs sudo and is printed as the next step.
 [no-cd]
 install-local-package:
-    RUSTY_V8_ARCHIVE={{ rusty_v8_cache }}/librusty_v8_ptrcomp_sandbox_release_{{ rusty_v8_target }}.a.gz RUSTY_V8_SRC_BINDING_PATH={{ env_var_or_default("RUSTY_V8_SRC_BINDING_PATH", rusty_v8_cache / ("src_binding_ptrcomp_sandbox_release_" + rusty_v8_target + ".rs")) }} {{ python }} {{ justfile_directory() }}/scripts/build_codex_package.py --package-dir {{ justfile_directory() }}/codex-rs/target/local-package --target {{ rusty_v8_target }} --cargo-profile dev-small --force
+    {{ python }} {{ justfile_directory() }}/scripts/build_codex_package.py --package-dir {{ justfile_directory() }}/codex-rs/target/local-package --target {{ rusty_v8_target }} --cargo-profile dev-small --force
     @echo 'Install machine-wide with: sudo -H sh {{ justfile_directory() }}/scripts/install/install_local_package.sh {{ justfile_directory() }}/codex-rs/target/local-package /usr/local/lib/codex-local /usr/local/bin'
     @echo 'Then, in each macOS account: codex app-server daemon update --from-cli --yes'
 
