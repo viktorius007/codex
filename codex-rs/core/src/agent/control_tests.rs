@@ -1234,13 +1234,13 @@ async fn terminal_async_result_is_retained_while_recipient_is_unloaded() {
         true,
     );
     let origin = Arc::new(codex_extension_api::ExtensionData::new("origin-turn"));
-    let input = crate::session::TurnInput::InterAgentCommunication(communication.into());
+    let input = crate::session::TurnInput::InterAgentCommunication(communication.clone().into());
     control
         .deliver_async_result(
             recipient_id,
-            input.clone(),
+            communication,
+            AgentCommunicationContext::new(AgentCommunicationKind::Result, ThreadId::new()),
             Arc::clone(&origin),
-            "terminal-result-submission".to_string(),
         )
         .await
         .expect("known unloaded recipient must retain the terminal result");

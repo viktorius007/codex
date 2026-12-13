@@ -2752,6 +2752,7 @@ fn result_metadata_relay(
     extensions.mcp_server_contributor(Arc::new(ResultMetadataTestControl {
         server: Mutex::new(server),
         gate: Mutex::new(None),
+        prepared_call: None,
     }));
     Arc::new(extensions.build())
 }

@@ -309,6 +309,9 @@ impl McpServerContributor<Config> for EquivalentCatalogOrderContributor {
                     }))
                     .expect("disabled equivalent-order MCP config"),
                 ),
+                protocol_mode: None,
+                request_hook: None,
+                auth_provider: None,
             };
             let mut contributions = vec![
                 contribution("ordering_alpha"),

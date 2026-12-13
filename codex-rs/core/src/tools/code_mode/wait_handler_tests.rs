@@ -119,7 +119,7 @@ async fn empty_timed_yields_stay_inside_one_wait_until_useful_output() -> anyhow
         turn,
         cancellation_token: CancellationToken::new(),
         tracker: Arc::new(tokio::sync::Mutex::new(TurnDiffTracker::new())),
-        call_id: "wait-call".to_string(),
+        call_id: "wait-call".into(),
         tool_name: codex_tools::ToolName::plain(WAIT_TOOL_NAME).with_default_namespace(),
         source: ToolCallSource::Direct,
         native_call: None,

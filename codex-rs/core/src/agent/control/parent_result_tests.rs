@@ -261,11 +261,12 @@ async fn result_admission_restores_parent_with_current_loaded_ancestor_authority
     let root_turn = fixture.root.session.new_default_turn().await;
     let root_environment = root_turn
         .initial_environments
-        .primary()
+        .turn_environments()
+        .next()
         .expect("root environment");
     let mut owner_config = root_environment.config().clone();
     owner_config.allow_login_shell = false;
-    let mut selection = root_environment.selection();
+    let mut selection = root_environment.selection.clone();
     selection.config = EnvironmentConfigState::Ready(owner_config);
     fixture
         .root
@@ -298,7 +299,8 @@ async fn result_admission_restores_parent_with_current_loaded_ancestor_authority
     assert!(
         !restored_turn
             .initial_environments
-            .primary()
+            .turn_environments()
+            .next()
             .expect("restored environment")
             .config()
             .allow_login_shell,

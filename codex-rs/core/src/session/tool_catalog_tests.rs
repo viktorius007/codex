@@ -18,6 +18,7 @@ fn dynamic_tool(name: &str, description: &str) -> DynamicToolSpec {
             "properties": {},
             "additionalProperties": false,
         }),
+        output_schema: None,
         defer_loading: false,
     })
 }
@@ -37,6 +38,7 @@ fn registration_noise_namespace(names: [&str; 2]) -> DynamicToolSpec {
                         "properties": {},
                         "additionalProperties": false,
                     }),
+                    output_schema: None,
                     defer_loading: false,
                 })
             })

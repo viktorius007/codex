@@ -5740,6 +5740,7 @@ async fn mid_turn_local_compaction_reuses_the_active_step_tool_catalog() -> Resu
                     "properties": {},
                     "additionalProperties": false,
                 }),
+                output_schema: None,
                 defer_loading: false,
             })],
             ..StartThreadOptions::new(base_test.config.clone())

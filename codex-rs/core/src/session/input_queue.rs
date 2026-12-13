@@ -1073,6 +1073,7 @@ mod tests {
             communication: delivered,
             start_options,
             async_result_origin: Some(origin),
+            injected_after,
         }) = deliveries.next().expect("mail")
         else {
             panic!("expected communication");
@@ -1083,6 +1084,7 @@ mod tests {
             (options.parent_turn_id, options.root_turn_id),
         );
         assert!(Arc::ptr_eq(&origin, &mail_origin));
+        assert!(injected_after.is_empty());
         let AgentMailboxDelivery(AgentMailboxPayload::AsyncResult {
             input: delivered,
             origin,

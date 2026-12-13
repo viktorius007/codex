@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use anyhow::Result;
+use anyhow::anyhow;
 use codex_core::PromptCacheKey;
 use codex_core::StartThreadOptions;
 use codex_features::Feature;
@@ -208,6 +209,21 @@ fn cache_prefix_input_projection(request: &ResponsesRequest) -> Vec<Value> {
         .as_array()
         .expect("projected request input should remain an array")
         .clone()
+}
+
+fn body_contains(request: &wiremock::Request, text: &str) -> bool {
+    serde_json::from_slice::<Value>(&request.body).is_ok_and(|body| body.to_string().contains(text))
+}
+
+fn request_has_input_type(request: &wiremock::Request, input_type: &str) -> bool {
+    serde_json::from_slice::<Value>(&request.body)
+        .ok()
+        .and_then(|body| body.get("input").and_then(Value::as_array).cloned())
+        .is_some_and(|items| {
+            items
+                .iter()
+                .any(|item| item.get("type").and_then(Value::as_str) == Some(input_type))
+        })
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

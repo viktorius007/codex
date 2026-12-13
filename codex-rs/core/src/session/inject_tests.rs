@@ -20,8 +20,8 @@ async fn completion_arriving_during_turn_retirement_is_retained_once_for_the_nex
     *session.active_turn.lock().await = Some(retiring_turn);
 
     session
-        .enqueue_exec_completion(
-            ResponseItem::Other,
+        .inject_or_start(
+            vec![ResponseItem::Other],
             Arc::clone(&turn_context.extension_data),
         )
         .await;
@@ -114,8 +114,8 @@ async fn completion_after_interruption_is_retained_without_restarting_the_model(
     });
 
     session
-        .enqueue_exec_completion(
-            ResponseItem::Other,
+        .inject_or_start(
+            vec![ResponseItem::Other],
             Arc::clone(&turn_context.extension_data),
         )
         .await;

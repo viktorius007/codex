@@ -560,6 +560,7 @@ async fn resumed_history_restores_last_accepted_token_usage_boundary() {
             session_id: SessionId::from(thread_id),
             root_turn_id: "turn-1".to_string(),
             response_id: "response-with-usage".to_string(),
+            model: None,
             usage: accepted_usage.clone(),
             turn_token_usage: accepted_usage.clone(),
             thread_token_usage: accepted_usage.clone(),
