@@ -137,9 +137,18 @@ async fn resolve(
                         .await
                         .ok()
                         .map(|line| line.meta);
-                    if session_meta.as_ref().is_none_or(|meta| meta.id == thread_id) {
-                        return resolve_path_in_scope(store, thread_id, path.clone(), scope, session_meta)
-                            .await;
+                    if session_meta
+                        .as_ref()
+                        .is_none_or(|meta| meta.id == thread_id)
+                    {
+                        return resolve_path_in_scope(
+                            store,
+                            thread_id,
+                            path.clone(),
+                            scope,
+                            session_meta,
+                        )
+                        .await;
                     }
                 }
                 if metadata.history_mode == ThreadHistoryMode::Paginated {
@@ -167,7 +176,11 @@ async fn resolve(
                             && session_meta.meta.id == thread_id
                         {
                             return resolve_path_in_scope(
-                                store, thread_id, path, scope, Some(session_meta.meta),
+                                store,
+                                thread_id,
+                                path,
+                                scope,
+                                Some(session_meta.meta),
                             )
                             .await;
                         }

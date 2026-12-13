@@ -282,22 +282,28 @@ pub(crate) async fn run_turn(
             .get::<crate::guardian::PendingReviewContext>()
             .is_none()
     {
-        let retains_outputs = turn_context.config.features.enabled(Feature::RetainClientToolOutputs);
-        input.iter().map(|input| match input {
-            TurnInput::UserInput { content, .. } => {
-                estimate_item_token_count(&sess.response_item_from_user_input(content))
-            }
-            TurnInput::FunctionCallOutput(item) | TurnInput::ResponseItem(item) => {
-                if retains_outputs && is_retained_tool_output(item) {
-                    0
-                } else {
-                    estimate_item_token_count(&item.item)
+        let retains_outputs = turn_context
+            .config
+            .features
+            .enabled(Feature::RetainClientToolOutputs);
+        input
+            .iter()
+            .map(|input| match input {
+                TurnInput::UserInput { content, .. } => {
+                    estimate_item_token_count(&sess.response_item_from_user_input(content))
                 }
-            }
-            TurnInput::InterAgentCommunication(communication) => {
-                estimate_item_token_count(&communication.to_model_input_item())
-            }
-        }).fold(0i64, i64::saturating_add)
+                TurnInput::FunctionCallOutput(item) | TurnInput::ResponseItem(item) => {
+                    if retains_outputs && is_retained_tool_output(item) {
+                        0
+                    } else {
+                        estimate_item_token_count(&item.item)
+                    }
+                }
+                TurnInput::InterAgentCommunication(communication) => {
+                    estimate_item_token_count(&communication.to_model_input_item())
+                }
+            })
+            .fold(0i64, i64::saturating_add)
     } else {
         0
     };
