@@ -5,6 +5,7 @@ use codex_utils_cargo_bin::runfiles;
 use pretty_assertions::assert_eq;
 use socks5_protocol::CommandRequest;
 use socks5_protocol::sync::FromIO;
+use std::os::unix::process::ExitStatusExt;
 use tokio::io::AsyncBufReadExt;
 use tokio::io::AsyncReadExt;
 use tokio::io::AsyncWriteExt;
@@ -45,13 +46,21 @@ async fn transparent_tcp_rejects_incompatible_options_and_untrusted_proxy_ports(
     }
 }
 
-#[test_case::test_case(&[], false; "isolated")]
-#[test_case::test_case(&["--inherit-pid-namespace"], false; "inherited")]
-#[test_case::test_case(&["--inherit-pid-namespace"], true; "inherited_relay_failure")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ending {
+    Exit,
+    RelayFailure,
+    LauncherDeath,
+}
+
+#[test_case::test_case(&[], Ending::Exit; "isolated")]
+#[test_case::test_case(&["--inherit-pid-namespace"], Ending::Exit; "inherited")]
+#[test_case::test_case(&["--inherit-pid-namespace"], Ending::RelayFailure; "inherited_relay_failure")]
+#[test_case::test_case(&["--inherit-pid-namespace"], Ending::LauncherDeath; "inherited_launcher_death")]
 #[tokio::test]
 async fn managed_tcp_native_client_uses_attributed_socks_and_preserves_restrictions(
     pid_options: &[&str],
-    kill_relay: bool,
+    ending: Ending,
 ) {
     // Container device policies can expose the node but deny opening it.
     if let Err(err) = std::fs::OpenOptions::new()
@@ -111,8 +120,8 @@ async fn managed_tcp_native_client_uses_attributed_socks_and_preserves_restricti
             pid_namespace.display().to_string(),
         );
     }
-    if kill_relay {
-        env.insert("CODEX_TEST_RELAY_FAILURE".into(), "1".into());
+    if ending != Ending::Exit {
+        env.insert("CODEX_TEST_EXPECT_TEARDOWN".into(), "1".into());
     }
     let serve = |mut stdin: tokio::process::ChildStdin| async move {
         let mut kept = None;
@@ -196,7 +205,7 @@ PY
         fi
         if (exec 5<>/dev/tcp/127.0.0.2/"$1") 2>/dev/null; then exit 13; fi
         if (exec 5>>"$2") 2>/dev/null; then exit 14; fi
-        if [ -n "${CODEX_TEST_RELAY_FAILURE:-}" ]; then
+        if [ -n "${CODEX_TEST_EXPECT_TEARDOWN:-}" ]; then
             # Keep stdout open in both processes so the test only sees EOF
             # after cleanup reaches the whole process group.
             sleep 60 &
@@ -226,7 +235,7 @@ PY
         .spawn()
         .unwrap();
     let peer = tokio::spawn(serve(child.stdin.take().unwrap()));
-    if kill_relay {
+    if ending != Ending::Exit {
         let mut stdout = BufReader::new(child.stdout.take().unwrap());
         let mut line = String::new();
         tokio::time::timeout(SANDBOX_TIMEOUT, stdout.read_line(&mut line))
@@ -246,11 +255,21 @@ PY
             .find(|&pid| pid != workload_group)
             .expect("relay sibling");
         assert_eq!(unsafe { libc::getpgid(relay) }, supervisor);
-        assert_eq!(unsafe { libc::kill(relay, libc::SIGKILL) }, 0);
+        match ending {
+            Ending::RelayFailure => {
+                assert_eq!(unsafe { libc::kill(relay, libc::SIGKILL) }, 0);
+            }
+            Ending::LauncherDeath => child.start_kill().expect("kill the outer launcher"),
+            Ending::Exit => unreachable!("teardown requires a signal"),
+        }
         let mut remaining = Vec::new();
-        tokio::time::timeout(OPERATION_TIMEOUT, stdout.read_to_end(&mut remaining))
-            .await
-            .expect("relay failure should close stdout for both workload processes")
+        let eof = tokio::time::timeout(OPERATION_TIMEOUT, stdout.read_to_end(&mut remaining)).await;
+        if eof.is_err() {
+            // Both processes are still holding stdout open. Clean up the
+            // fixture's workload group even when testing a broken supervisor.
+            unsafe { libc::killpg(workload_group, libc::SIGKILL) };
+        }
+        eof.expect("teardown should close stdout for both workload processes")
             .unwrap();
     }
     let output = tokio::time::timeout(SANDBOX_TIMEOUT, child.wait_with_output())
@@ -258,12 +277,16 @@ PY
         .unwrap()
         .unwrap();
     assert_eq!(
-        output.status.code(),
-        Some(if kill_relay { 128 + libc::SIGKILL } else { 0 }),
+        (output.status.code(), output.status.signal()),
+        match ending {
+            Ending::Exit => (Some(0), None),
+            Ending::RelayFailure => (Some(128 + libc::SIGKILL), None),
+            Ending::LauncherDeath => (None, Some(libc::SIGKILL)),
+        },
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    if kill_relay {
+    if ending == Ending::RelayFailure {
         assert!(
             String::from_utf8_lossy(&output.stderr)
                 .contains("transparent TCP relay exited before the command")

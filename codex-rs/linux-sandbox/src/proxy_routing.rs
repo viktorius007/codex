@@ -197,9 +197,20 @@ fn extract_attribution_token_and_plan(
 pub(crate) fn activate_proxy_routes_in_netns(
     serialized_spec: &str,
     context: &ManagedNetworkSandboxContext,
+    launcher_lifetime_fd: Option<libc::c_int>,
 ) -> io::Result<Option<SocketAddr>> {
     let spec: ProxyRouteSpec = serde_json::from_str(serialized_spec).map_err(io::Error::other)?;
 
+    if spec
+        .routes
+        .iter()
+        .any(|route| launcher_lifetime_fd == Some(route.control_fd))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "proxy bootstrap channel aliases the sandbox launcher lifetime descriptor",
+        ));
+    }
     if spec.routes.is_empty() != context.loopback_ports.is_empty() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,

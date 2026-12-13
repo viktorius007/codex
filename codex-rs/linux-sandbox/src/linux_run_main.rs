@@ -23,6 +23,10 @@ use crate::bwrap::create_bwrap_command_args;
 use crate::launcher::exec_bwrap;
 use crate::launcher::initialize_bwrap_launcher;
 use crate::launcher::preferred_bwrap_supports_argv0;
+use crate::lifetime::LauncherWatch;
+use crate::lifetime::open_launcher_lifetime;
+use crate::lifetime::take_launcher_lifetime;
+use crate::lifetime::wait_for_child;
 use crate::managed_tcp::Relay;
 use crate::proxy_routing::HostProxyBridge;
 use crate::proxy_routing::activate_proxy_routes_in_netns;
@@ -145,6 +149,10 @@ pub struct LinuxSandboxCommand {
     #[arg(long = "launcher-statm-fd", hide = true, requires = "apply_seccomp_then_exec", value_parser = clap::value_parser!(i32).range(FIRST_NON_STDIO_FD..))]
     launcher_statm_fds: Vec<i32>,
 
+    /// Observe the original launcher after Bubblewrap enters the sandbox.
+    #[arg(long, hide = true, requires = "apply_seccomp_then_exec", value_parser = clap::value_parser!(i32).range(3..))]
+    launcher_lifetime_fd: Option<i32>,
+
     /// Effective managed-network policy prepared for this command launch.
     #[arg(
         long,
@@ -232,6 +240,7 @@ pub fn run_main() -> ! {
         inner_route_fd,
         bundled_bwrap_rejected,
         inner_exe_fd,
+        launcher_lifetime_fd,
         verify_fd_mounts,
         credential_file_source_fd,
         credential_file_masked_fd,
@@ -242,6 +251,21 @@ pub fn run_main() -> ! {
         inherit_pid_namespace,
         command,
     } = LinuxSandboxCommand::parse();
+    if let Some(fd) = launcher_lifetime_fd
+        && (inner_exe_fd == Some(fd)
+            || launcher_statm_fds.contains(&fd)
+            || credential_file_source_fd.contains(&fd)
+            || credential_file_masked_fd.contains(&fd)
+            || credential_file_command_env_fd == Some(fd)
+            || transparent_tcp_fd.contains(&fd)
+            || verify_fd_mounts.iter().any(|mount| {
+                mount
+                    .split_once(':')
+                    .is_some_and(|(descriptor, _)| descriptor.parse::<i32>() == Ok(fd))
+            }))
+    {
+        panic!("sandbox launcher lifetime descriptor aliases another handoff");
+    }
     if inner_route_fd.is_some() && inner_route_fd == bundled_bwrap_fd {
         panic!("inner route socket and bundled bubblewrap require distinct descriptors");
     }
@@ -367,6 +391,7 @@ pub fn run_main() -> ! {
             eprintln!("failed to read launcher statm: {err}");
             std::process::exit(1);
         }
+        let launcher_lifetime = launcher_lifetime_fd.map(take_launcher_lifetime);
         if let Err(err) = crate::fd_mount::verify_fd_mounts(&verify_fd_mounts) {
             panic!("failed to verify descriptor-backed bubblewrap mount: {err}");
         }
@@ -386,7 +411,7 @@ pub fn run_main() -> ! {
             let spec = proxy_route_spec
                 .as_deref()
                 .unwrap_or_else(|| panic!("managed proxy mode requires --proxy-route-spec"));
-            let socks_bridge = activate_proxy_routes_in_netns(spec, context)
+            let socks_bridge = activate_proxy_routes_in_netns(spec, context, launcher_lifetime_fd)
                 .unwrap_or_else(|err| panic!("error activating Linux proxy routing bridge: {err}"));
             // An older controller can require managed networking without supplying any grants.
             // Keep that context so seccomp denies network access even under a full-access profile.
@@ -412,11 +437,15 @@ pub fn run_main() -> ! {
             Relay::prepare(transparent_tcp_fd, socks_bridge)
                 .unwrap_or_else(|err| panic!("failed to prepare transparent TCP: {err}"))
         });
-        if inner_exe_fd.is_some() || (transparent_tcp && inherit_pid_namespace) {
-            // Keep the pinned executable and relay descriptors private through /proc/<pid>.
+        if launcher_lifetime.is_some()
+            || inner_exe_fd.is_some()
+            || (transparent_tcp && inherit_pid_namespace)
+        {
+            // Keep the launcher identity, pinned executable, and relay descriptors private.
             codex_process_hardening::disable_process_dumping()
                 .unwrap_or_else(|err| panic!("failed to protect the sandbox supervisor: {err}"));
         }
+        let launcher_watch = launcher_lifetime.map(LauncherWatch::new);
         let supervisor_pid = unsafe { libc::getpid() };
         let signal_mask = ForwardedSignalMask::block();
         let command_pid = unsafe { libc::fork() };
@@ -437,6 +466,7 @@ pub fn run_main() -> ! {
             }
             reset_forwarded_signal_handlers_to_default();
             signal_mask.restore();
+            drop(launcher_watch);
             if let Some(environment) = child_environment {
                 crate::credential_file_env::exec(command, environment);
             }
@@ -462,6 +492,7 @@ pub fn run_main() -> ! {
                 reset_forwarded_signal_handlers_to_default();
                 kill_on_parent_death(supervisor_pid);
                 signal_mask.restore();
+                drop(launcher_watch);
                 relay
                     .serve()
                     .unwrap_or_else(|err| panic!("failed to start transparent TCP relay: {err}"));
@@ -473,7 +504,8 @@ pub fn run_main() -> ! {
             // writer so early relay failure also closes the startup pipe.
             drop(relay);
             signal_mask.restore();
-            let (pid, status) = wait_for_child(/*pid*/ -1);
+            let (pid, status) = wait_for_sandbox_child(launcher_watch.as_ref(), command_pid);
+            drop(launcher_watch);
             let exit_signal_mask = ForwardedSignalMask::block();
             if pid == relay_pid {
                 eprintln!("transparent TCP relay exited before the command");
@@ -498,8 +530,9 @@ pub fn run_main() -> ! {
         }
         signal_mask.restore();
         loop {
-            let (reaped_pid, status) = wait_for_child(/*pid*/ -1);
+            let (reaped_pid, status) = wait_for_sandbox_child(launcher_watch.as_ref(), command_pid);
             if reaped_pid == command_pid {
+                drop(launcher_watch);
                 let exit_signal_mask = ForwardedSignalMask::block();
                 signal_forwarders.restore();
                 exit_signal_mask.restore();
@@ -687,7 +720,7 @@ fn run_bwrap_with_proc_fallback(
     command_cwd: Option<&Path>,
     file_system_sandbox_policy: &FileSystemSandboxPolicy,
     mut options: BwrapOptions<'_>,
-    inner: InnerLaunch,
+    mut inner: InnerLaunch,
     proxy_bridges: Vec<HostProxyBridge>,
 ) -> ! {
     let mut projection = inner.projection;
@@ -733,6 +766,11 @@ fn run_bwrap_with_proc_fallback(
         options.mount_proc = false;
     }
 
+    let launcher_lifetime = open_launcher_lifetime();
+    inner.command.insert(
+        1,
+        format!("--launcher-lifetime-fd={}", launcher_lifetime.as_raw_fd()),
+    );
     let mut replanned = false;
     let mut bwrap_args = loop {
         let mut bwrap_args = build_bwrap_argv(
@@ -783,6 +821,7 @@ fn run_bwrap_with_proc_fallback(
         replanned = true;
     };
     track_launcher(&mut bwrap_args, options);
+    bwrap_args.preserved_files.push(launcher_lifetime);
     if transparent_tcp {
         crate::tcp_net_setup::mount_resolver(
             &mut bwrap_args,
@@ -1183,18 +1222,25 @@ fn reset_forwarded_signal_handlers_to_default() {
     }
 }
 
-fn wait_for_child(pid: libc::pid_t) -> (libc::pid_t, libc::c_int) {
-    loop {
-        let mut status: libc::c_int = 0;
-        let wait_res = unsafe { libc::waitpid(pid, &mut status as *mut libc::c_int, 0) };
-        if wait_res >= 0 {
-            return (wait_res, status);
-        }
-        let err = std::io::Error::last_os_error();
-        if err.raw_os_error() == Some(libc::EINTR) {
-            continue;
-        }
-        panic!("waitpid failed for child {pid}: {err}");
+fn wait_for_sandbox_child(
+    launcher_watch: Option<&LauncherWatch>,
+    command_pid: libc::pid_t,
+) -> (libc::pid_t, libc::c_int) {
+    let Some(launcher_watch) = launcher_watch else {
+        return wait_for_child(/*pid*/ -1);
+    };
+    if let Some(child_exit) = launcher_watch.wait_for_child() {
+        return child_exit;
+    }
+
+    // Inherited transparent TCP puts the workload in a separate group.
+    // Kill it as well as Bubblewrap's session group. In isolated mode, killing
+    // the supervisor also makes the kernel tear down the entire PID namespace.
+    send_signal_to_bwrap_child(command_pid, libc::SIGKILL);
+    unsafe {
+        libc::killpg(libc::getpgrp(), libc::SIGKILL);
+        libc::kill(libc::getpid(), libc::SIGKILL);
+        libc::_exit(1);
     }
 }
 

@@ -16,6 +16,25 @@ use std::os::unix::process::CommandExt;
 use std::process::Command;
 use std::process::Stdio;
 
+#[test_case::test_case("--inner-exe-fd=99"; "pinned_executable")]
+#[test_case::test_case("--transparent-tcp-fd=98,99,100"; "transparent_relay")]
+#[test_case::test_case("--verify-fd-mount=99:/tmp"; "mount_verification")]
+fn launcher_lifetime_descriptor_must_be_distinct(handoff: &str) {
+    let output = Command::new(cargo_bin("codex-linux-sandbox").expect("sandbox binary"))
+        .args(["--sandbox-policy-cwd", "/", "--apply-seccomp-then-exec"])
+        .arg("--launcher-lifetime-fd=99")
+        .arg(handoff)
+        .args(["--", "/bin/true"])
+        .output()
+        .expect("run inner sandbox helper");
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("sandbox launcher lifetime descriptor aliases another handoff"),
+        "unexpected rejection: {output:?}"
+    );
+}
+
 #[test_case::test_case("isolate", "direct")]
 #[test_case::test_case("no-proc", "direct")]
 #[test_case::test_case("inherit", "direct")]

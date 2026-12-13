@@ -17,6 +17,25 @@ use seccompiler::apply_filter;
 use std::collections::BTreeMap;
 use test_case::test_case;
 
+#[test]
+fn restricted_network_preserves_getpeername_errno_on_a_pipe() {
+    std::thread::spawn(|| {
+        let (pipe, _writer) = std::io::pipe().expect("create pipe");
+        set_no_new_privs().expect("set no_new_privs");
+        install_network_seccomp_filter_on_current_thread(
+            NetworkSeccompMode::Restricted,
+            /*managed_network*/ None,
+        )
+        .expect("install restricted network filter");
+        assert_eq!(
+            rustix::net::getpeername(&pipe).unwrap_err(),
+            rustix::io::Errno::NOTSOCK
+        );
+    })
+    .join()
+    .expect("seccomp probe thread");
+}
+
 #[test_case(NetworkSeccompMode::Restricted, libc::EPERM; "restricted")]
 #[test_case(NetworkSeccompMode::ProxyRouted(ProxyRouting::Explicit), libc::EPERM; "explicit_proxy")]
 #[test_case(NetworkSeccompMode::ProxyRouted(ProxyRouting::TransparentTcp), libc::EPERM; "transparent_tcp")]
@@ -180,7 +199,6 @@ fn x32_restricted_syscalls_are_denied(mode: NetworkSeccompMode) {
                 (libc::SYS_accept4, 288),
                 (libc::SYS_bind, 49),
                 (libc::SYS_listen, 50),
-                (libc::SYS_getpeername, 52),
                 (libc::SYS_getsockname, 51),
                 (libc::SYS_shutdown, 48),
                 (libc::SYS_sendto, 44),
