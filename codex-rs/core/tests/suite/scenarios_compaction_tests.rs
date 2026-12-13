@@ -11,6 +11,7 @@ use codex_protocol::turn_input::InjectedResponseItem;
 use core_test_support::responses::ev_function_call;
 use core_test_support::responses::mount_sse_once;
 use core_test_support::responses::received_responses_requests;
+use core_test_support::responses::sse_response;
 use core_test_support::responses::strip_metadata_from_json;
 use core_test_support::streaming_sse::StreamingSseChunk;
 use core_test_support::streaming_sse::start_streaming_sse_server;
@@ -133,12 +134,10 @@ async fn interrupt_during_remote_compaction_preserves_summary_on_resume() -> Res
         )],
     ])
     .await;
-    let config_server = start_mock_server().await;
-    let base_url = format!("{}/v1", server.uri());
+    let parent_server = start_mock_server().await;
     let test = test_codex()
         .with_model("gpt-5.4")
-        .with_config(move |config| {
-            config.model_provider.base_url = Some(base_url);
+        .with_config(|config| {
             config.model_provider.supports_websockets = false;
             config.model_auto_compact_token_limit = Some(100_000);
             config.model_post_turn_compact_threshold_percent = 50;
@@ -154,8 +153,16 @@ async fn interrupt_during_remote_compaction_preserves_summary_on_resume() -> Res
                 .unwrap();
             config.multi_agent_v2.interrupt_at_item_boundary = true;
         })
-        .build_with_auto_env(&config_server)
+        .build_with_auto_env(&parent_server)
         .await?;
+    // Automatic parent wakes must not consume the child's gated compaction responses.
+    wiremock::Mock::given(wiremock::matchers::method("POST"))
+        .and(wiremock::matchers::path("/v1/responses"))
+        .respond_with(sse_response(sse(vec![ev_completed("parent-completion")])))
+        .mount(&parent_server)
+        .await;
+    let mut child_options = test.start_thread_options().await;
+    child_options.config.model_provider.base_url = Some(format!("{}/v1", server.uri()));
     let child = test
         .thread_manager
         .start_thread(StartThreadOptions {
@@ -166,7 +173,7 @@ async fn interrupt_during_remote_compaction_preserves_summary_on_resume() -> Res
                 agent_nickname: None,
                 agent_role: None,
             })),
-            ..test.start_thread_options().await
+            ..child_options
         })
         .await?
         .thread;
