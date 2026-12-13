@@ -51,7 +51,7 @@ pub(crate) async fn context_window_token_status_for_model(
     model_info: &ModelInfo,
 ) -> ContextWindowTokenStatus {
     let Some(actor_turn) = actor_turn else {
-        return context_window_token_status_with_config(sess, config, model_info).await;
+        return context_window_token_status_with_config(sess, config, model_info, /*pending_tokens*/ 0).await;
     };
     let mut config = config.clone();
     config.token_budget = super::token_budget::resolve_token_budget(

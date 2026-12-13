@@ -16,10 +16,12 @@ use crate::client_common::SamplingStream;
 use crate::compact::run_inline_auto_compact_task;
 use crate::compact_remote_v2::BackgroundCompactionCandidate;
 use crate::compact_remote_v2::run_inline_remote_auto_compact_task as run_inline_remote_auto_compact_task_v2;
+use crate::compact_retained_tool_outputs::is_retained_tool_output;
 use crate::connectors;
 use crate::context::ContextualUserFragment;
 use crate::context::UserVerificationNotice;
 use crate::context::world_state::AdditionalContextState;
+use crate::context_manager::estimate_item_token_count;
 use crate::context_manager::rejected_audio;
 use crate::cyber_access_program;
 use crate::environment_selection::TurnEnvironmentSnapshot;
@@ -271,10 +273,34 @@ pub(crate) async fn run_turn(
     let mut client_session =
         prewarmed_client_session.unwrap_or_else(|| sess.services.model_client.new_session());
     let reads_host_roster = sess.host_roster_reader(&turn_context).is_some();
-    // TODO(ccunningham): Pre-turn compaction runs before context updates and the
-    // new user message are recorded. Estimate pending incoming items (context
-    // diffs/full reinjection + user input) and trigger compaction preemptively
-    // when they would push the thread over the compaction threshold.
+    // Project the new input without adding it to the history that compaction will replace.
+    // Guardian budgets its evidence later, and retained outputs cannot be removed by compaction.
+    let pending_tokens = if auto_compaction_enabled
+        && sess
+            .services
+            .thread_extension_data
+            .get::<crate::guardian::PendingReviewContext>()
+            .is_none()
+    {
+        let retains_outputs = turn_context.config.features.enabled(Feature::RetainClientToolOutputs);
+        input.iter().map(|input| match input {
+            TurnInput::UserInput { content, .. } => {
+                estimate_item_token_count(&sess.response_item_from_user_input(content))
+            }
+            TurnInput::FunctionCallOutput(item) | TurnInput::ResponseItem(item) => {
+                if retains_outputs && is_retained_tool_output(item) {
+                    0
+                } else {
+                    estimate_item_token_count(&item.item)
+                }
+            }
+            TurnInput::InterAgentCommunication(communication) => {
+                estimate_item_token_count(&communication.to_model_input_item())
+            }
+        }).fold(0i64, i64::saturating_add)
+    } else {
+        0
+    };
     if auto_compaction_enabled
         && let Err(err) = preserve_initial_input_during(
             &sess,
@@ -284,6 +310,7 @@ pub(crate) async fn run_turn(
             run_pre_sampling_compact(
                 &sess,
                 &turn_context,
+                pending_tokens,
                 &mut client_session,
                 &cancellation_token,
             ),
@@ -1901,14 +1928,18 @@ async fn track_turn_resolved_config_analytics(
 async fn run_pre_sampling_compact(
     sess: &Arc<Session>,
     turn_context: &Arc<TurnContext>,
+    pending_tokens: i64,
     client_session: &mut ModelClientSession,
     cancellation_token: &CancellationToken,
 ) -> CodexResult<()> {
     maybe_run_previous_model_inline_compact(sess, turn_context, client_session, cancellation_token)
         .await?;
-    let token_status =
-        super::context_window::context_window_token_status(sess.as_ref(), turn_context.as_ref())
-            .await;
+    let token_status = super::context_window::context_window_token_status_with_pending_tokens(
+        sess.as_ref(),
+        turn_context.as_ref(),
+        pending_tokens,
+    )
+    .await;
     let candidate = super::async_compaction::take_ready(sess, turn_context).await;
     // Compact if the configured auto-compaction budget or usable context window is exhausted.
     if token_status.token_limit_reached || candidate.is_some() {
@@ -2950,6 +2981,7 @@ pub(super) fn realtime_text_for_event(msg: &EventMsg) -> Option<RealtimeEventTex
         | EventMsg::TurnModerationMetadata(_)
         | EventMsg::SafetyBuffering(_)
         | EventMsg::ContextCompacted(_)
+        | EventMsg::ToolCatalogChanged(_)
         | EventMsg::ThreadRolledBack(_)
         | EventMsg::TurnStarted(_)
         | EventMsg::ThreadSettingsApplied(_)
