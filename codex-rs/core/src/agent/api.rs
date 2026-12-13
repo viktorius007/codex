@@ -196,7 +196,7 @@ pub struct AgentMailboxDelivery(pub(crate) AgentMailboxPayload);
 pub(crate) enum AgentMailboxPayload {
     Communication {
         communication: Box<crate::PendingAgentMessage>,
-        start_options: TurnStartOptions,
+        start_options: Box<TurnStartOptions>,
         async_result_origin: Option<Arc<ExtensionData>>,
         injected_after: Vec<codex_history::ResponseItemEnvelope>,
     },
@@ -215,7 +215,7 @@ impl AgentMailboxDelivery {
     ) -> Self {
         Self(AgentMailboxPayload::Communication {
             communication: Box::new(communication),
-            start_options,
+            start_options: Box::new(start_options),
             async_result_origin,
             injected_after,
         })

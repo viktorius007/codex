@@ -3213,6 +3213,10 @@ impl ModelClientSession {
         .into_raw_stream()
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "keeps retry diagnostics scoped to the same logical request as transport metadata"
+    )]
     pub(crate) async fn open_model_response(
         &mut self,
         prompt: &Arc<Prompt>,

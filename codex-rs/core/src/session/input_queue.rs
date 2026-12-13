@@ -21,6 +21,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use tokio::sync::Mutex;
+use tokio::sync::MutexGuard;
 use tokio::sync::Notify;
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
@@ -248,9 +249,10 @@ impl InputQueue {
         clippy::await_holding_invalid_type,
         reason = "both queues must receive controller mail atomically in mailbox then result lock order"
     )]
-    async fn import_controller_mailbox(&self) {
+    async fn lock_imported_mailbox(&self) -> MutexGuard<'_, VecDeque<PendingMailboxCommunication>> {
         let mut pending = self.mailbox_pending_mails.lock().await;
         self.read_mailbox(&mut pending).await;
+        pending
     }
 
     async fn read_mailbox(&self, pending: &mut VecDeque<PendingMailboxCommunication>) {
@@ -267,7 +269,7 @@ impl InputQueue {
                     injected_after,
                 } => pending.push_back(PendingMailboxCommunication {
                     communication: *communication,
-                    start_options,
+                    start_options: *start_options,
                     async_result_origin,
                     injected_after,
                     _diagnostics_guard: PENDING_MAILBOX_MESSAGES.track(),
@@ -288,7 +290,7 @@ impl InputQueue {
         input: Vec<TurnInput>,
         origin_turn_store: Arc<ExtensionData>,
     ) {
-        self.import_controller_mailbox().await;
+        drop(self.lock_imported_mailbox().await);
         let activity = input.iter().map(TurnInput::wait_activity).max();
         let id = self.next_async_result_id.fetch_add(1, Ordering::Relaxed);
         self.pending_async_results
@@ -306,7 +308,7 @@ impl InputQueue {
     }
 
     pub(crate) async fn pending_async_result_origins(&self) -> Vec<(u64, Arc<ExtensionData>)> {
-        self.import_controller_mailbox().await;
+        drop(self.lock_imported_mailbox().await);
         self.pending_async_results
             .lock()
             .await
@@ -365,6 +367,10 @@ impl InputQueue {
         inputs
     }
 
+    #[expect(
+        clippy::await_holding_invalid_type,
+        reason = "the live turn's deferred IDs must match the results observed under the same turn state"
+    )]
     pub(crate) async fn subscribe_activity(
         &self,
         turn_state: Option<&Mutex<TurnState>>,
@@ -373,7 +379,7 @@ impl InputQueue {
         Option<InputQueueActivity>,
     ) {
         let activity_rx = self.activity_tx.subscribe();
-        self.import_controller_mailbox().await;
+        drop(self.lock_imported_mailbox().await);
         let turn_activity = if let Some(turn_state) = turn_state {
             let state = turn_state.lock().await;
             state.pending_input.pending_activity().max(
@@ -398,38 +404,6 @@ impl InputQueue {
         (activity_rx, pending_activity)
     }
 
-    #[expect(
-        clippy::await_holding_invalid_type,
-        reason = "active turn checks and turn state updates must remain atomic"
-    )]
-    pub(crate) async fn deliver_mailbox_communication_to_current_turn(
-        &self,
-        active_turn: &Mutex<Option<ActiveTurn>>,
-        communication: crate::PendingAgentMessage,
-        expected_turn_id: Option<&str>,
-    ) -> bool {
-        let active = active_turn.lock().await;
-        let Some(active_turn) = active.as_ref().filter(|turn| {
-            turn.task.as_ref().is_some_and(|task| {
-                expected_turn_id.is_none_or(|id| {
-                    task.turn_context.sub_id == id && !task.cancellation_token.is_cancelled()
-                })
-            })
-        }) else {
-            return false;
-        };
-        let mut turn_state = active_turn.turn_state.lock().await;
-        if !turn_state.accepts_mailbox_delivery_for_current_turn() {
-            return false;
-        }
-        turn_state
-            .pending_input
-            .items
-            .push(TurnInput::InterAgentCommunication(communication).into());
-        self.activity_tx.send_replace(InputQueueActivity::Mailbox);
-        true
-    }
-
     #[cfg(test)]
     pub(crate) async fn enqueue_mailbox_communication(
         &self,
@@ -446,9 +420,8 @@ impl InputQueue {
         start_options: TurnStartOptions,
         async_result_origin: Option<Arc<ExtensionData>>,
     ) {
-        let mut pending = self.mailbox_pending_mails.lock().await;
         // Mail retained while unloaded precedes new submissions to the loaded session.
-        self.read_mailbox(&mut pending).await;
+        let mut pending = self.lock_imported_mailbox().await;
         pending.push_back(PendingMailboxCommunication::new(
             communication,
             start_options,
@@ -500,6 +473,10 @@ impl InputQueue {
             .collect()
     }
 
+    #[expect(
+        clippy::await_holding_invalid_type,
+        reason = "controller import holds the mailbox before the result queue to preserve delivery order"
+    )]
     pub(crate) async fn has_pending_mailbox_items(&self) -> bool {
         let mut pending = self.mailbox_pending_mails.lock().await;
         if self
@@ -545,14 +522,12 @@ impl InputQueue {
         &self,
         predicate: impl Fn(&crate::PendingAgentMessage) -> bool,
     ) -> bool {
-        let mut pending = self.mailbox_pending_mails.lock().await;
-        self.read_mailbox(&mut pending).await;
+        let pending = self.lock_imported_mailbox().await;
         pending.iter().any(|mail| predicate(&mail.communication))
     }
 
     pub(crate) async fn drain_mailbox(&self) -> Vec<PendingMailboxCommunication> {
-        let mut pending = self.mailbox_pending_mails.lock().await;
-        self.read_mailbox(&mut pending).await;
+        let mut pending = self.lock_imported_mailbox().await;
         pending.drain(..).collect()
     }
 
@@ -584,7 +559,7 @@ impl InputQueue {
     pub(crate) async fn drain_async_results_for_suspension(
         &self,
     ) -> Vec<crate::PendingAgentMessage> {
-        self.import_controller_mailbox().await;
+        drop(self.lock_imported_mailbox().await);
         let results = std::mem::take(&mut *self.pending_async_results.lock().await);
         results
             .into_iter()
@@ -601,8 +576,7 @@ impl InputQueue {
     }
 
     pub(crate) async fn pending_wake_options(&self) -> Option<TurnStartOptions> {
-        let mut mails = self.mailbox_pending_mails.lock().await;
-        self.read_mailbox(&mut mails).await;
+        let mails = self.lock_imported_mailbox().await;
         let mut options = Self::trigger_turn_options(&mails)?;
         if let Some(mail) = mails.iter().find(|mail| mail.communication.trigger_turn) {
             options.initiating_agent_path = Some(mail.communication.author.clone());
@@ -649,8 +623,7 @@ impl InputQueue {
     pub(crate) async fn drain_mailbox_input_items_with_origins(
         &self,
     ) -> (Vec<TurnInput>, TurnStartOptions, Vec<Arc<ExtensionData>>) {
-        let mut pending_mails = self.mailbox_pending_mails.lock().await;
-        self.read_mailbox(&mut pending_mails).await;
+        let mut pending_mails = self.lock_imported_mailbox().await;
         let start_options = Self::trigger_turn_options(&pending_mails).unwrap_or_default();
         let origins = pending_mails
             .iter()
@@ -846,7 +819,7 @@ impl InputQueue {
         TurnStartOptions,
         Vec<Arc<ExtensionData>>,
     ) {
-        self.import_controller_mailbox().await;
+        drop(self.lock_imported_mailbox().await);
         let (pending_input, accepts_mailbox_delivery) = {
             let mut active = active_turn.lock().await;
             match active.as_mut() {
@@ -895,7 +868,7 @@ impl InputQueue {
         reason = "active turn checks and turn state reads must remain atomic"
     )]
     pub(crate) async fn has_pending_input(&self, active_turn: &Mutex<Option<ActiveTurn>>) -> bool {
-        self.import_controller_mailbox().await;
+        drop(self.lock_imported_mailbox().await);
         let (has_turn_pending_input, accepts_mailbox_delivery) =
             {
                 let active = active_turn.lock().await;

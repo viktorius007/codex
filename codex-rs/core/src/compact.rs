@@ -896,6 +896,10 @@ struct CompactionResponse {
     output: Vec<ResponseItem>,
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "passes one logical compaction attempt sequence to the shared response stream"
+)]
 async fn drain_to_completed(
     request: &mut crate::hook_runtime::sampling::SamplingRequest,
     sess: &Arc<Session>,
