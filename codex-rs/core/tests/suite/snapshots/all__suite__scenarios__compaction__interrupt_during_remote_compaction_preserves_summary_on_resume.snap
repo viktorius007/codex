@@ -10,12 +10,12 @@ Scenario: A child interrupted during mid-turn and post-turn remote compaction ke
     <MODEL_INSTRUCTIONS>
 01:message/developer:
     <PERMISSIONS_INSTRUCTIONS>
-02:message/developer:
-    <MULTI_AGENT_ROLE>
-03:message/developer:
-    <MULTI_AGENT_MODE>
-04:message/user:
+02:message/user:
     <ENVIRONMENT_CONTEXT>
+03:message/developer:
+    <MULTI_AGENT_ROLE>
+04:message/developer:
+    <MULTI_AGENT_MODE>
 05:message/user:
     Find and fix the bug.
 -- request 2 (request) --
@@ -29,12 +29,12 @@ Scenario: A child interrupted during mid-turn and post-turn remote compaction ke
     <MODEL_INSTRUCTIONS>
 01:message/developer:
     <PERMISSIONS_INSTRUCTIONS>
-02:message/developer:
-    <MULTI_AGENT_ROLE>
-03:message/developer:
-    <MULTI_AGENT_MODE>
-04:message/user:
+02:message/user:
     <ENVIRONMENT_CONTEXT>
+03:message/developer:
+    <MULTI_AGENT_ROLE>
+04:message/developer:
+    <MULTI_AGENT_MODE>
 05:message/user:
     Find and fix the bug.
 06:compaction:encrypted=true; chars=28; hash=f898585a8fffdd12
@@ -57,12 +57,12 @@ Scenario: A child interrupted during mid-turn and post-turn remote compaction ke
     Find and fix the bug.
 02:message/developer:
     <PERMISSIONS_INSTRUCTIONS>
-03:message/developer:
-    <MULTI_AGENT_ROLE>
-04:message/developer:
-    <MULTI_AGENT_MODE>
-05:message/user:
+03:message/user:
     <ENVIRONMENT_CONTEXT>
+04:message/developer:
+    <MULTI_AGENT_ROLE>
+05:message/developer:
+    <MULTI_AGENT_MODE>
 06:message/user:
     Resume.
 07:compaction:encrypted=true; chars=31; hash=19888c8bed116fb6
