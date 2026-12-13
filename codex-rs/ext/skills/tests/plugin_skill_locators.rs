@@ -76,7 +76,6 @@ fn skills_extension_config(_: &TestConfig) -> SkillsExtensionConfig {
         max_context_tokens: None,
         bundled_skills_enabled: false,
         cloud_skill_enabled: false,
-        shadow_selection_enabled: false,
         catalog_deltas_enabled: false,
         omit_descriptions: false,
     }
@@ -691,7 +690,7 @@ async fn ordinary_host_skills_keep_filesystem_locators_and_direct_prompt_reads()
             TurnInputContext {
                 step_store: &turn_store,
                 turn_id: "local-turn".to_string(),
-                user_input: vec![UserInput::Text {
+                user_input: &[UserInput::Text {
                     text: "$local-check".to_string(),
                     text_elements: Vec::new(),
                 }],

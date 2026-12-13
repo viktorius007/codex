@@ -588,11 +588,11 @@ mod tests {
             .path,
             archived_path
         );
-        assert_eq!(
+        assert!(
             crate::local::thread_rollout_resolver::resolve_current(&restarted_store, thread_id)
                 .await
-                .expect("active-only resolution"),
-            None
+                .expect("active-only resolution")
+                .is_none()
         );
         assert_eq!(
             restarted_runtime
@@ -651,13 +651,13 @@ mod tests {
         std::fs::remove_file(&selected_path).expect("remove selected rollout");
         let store = LocalThreadStore::new(config, Some(runtime.clone()));
 
-        assert_eq!(
+        assert!(
             crate::local::thread_rollout_resolver::resolve_current_including_archived(
                 &store, thread_id
             )
             .await
-            .expect("resolve with only older archive"),
-            None
+            .expect("resolve with only older archive")
+            .is_none()
         );
 
         let wrong_owner_uuid = Uuid::from_u128(211);
@@ -672,13 +672,13 @@ mod tests {
         let selected_archive = archived_dir.join(selected_path.file_name().expect("selected name"));
         std::fs::rename(wrong_owner_path, selected_archive)
             .expect("place wrong owner at selected name");
-        assert_eq!(
+        assert!(
             crate::local::thread_rollout_resolver::resolve_current_including_archived(
                 &store, thread_id
             )
             .await
-            .expect("reject mismatched archive owner"),
-            None
+            .expect("reject mismatched archive owner")
+            .is_none()
         );
         assert_eq!(
             runtime
