@@ -172,16 +172,6 @@ impl Session {
         Box::pin(self.maybe_start_turn_for_pending_work_with_sub_id(sub_id))
     }
 
-    /// Retain background command completion and request an eligible follow-up turn.
-    pub(crate) async fn enqueue_exec_completion(
-        self: &Arc<Self>,
-        completion: ResponseItem,
-        origin_turn_store: Arc<ExtensionData>,
-    ) {
-        self.inject_or_start(vec![completion], origin_turn_store)
-            .await;
-    }
-
     /// Retain model input and request an eligible follow-up turn.
     pub(crate) async fn inject_or_start(
         self: &Arc<Self>,
