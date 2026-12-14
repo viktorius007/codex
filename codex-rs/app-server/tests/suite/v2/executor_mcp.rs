@@ -622,7 +622,7 @@ async fn cached_executor_mcp_cannot_read_host_token_after_capability_downgrade()
                     if let Message::Text(text) = &message {
                         let request: Value = serde_json::from_str(text)?;
                         if request["method"] == "http/request" {
-                            http_requests_tx.send(request.clone())?;
+                            http_requests_tx.send((legacy, request.clone()))?;
                         }
                         if request["method"] == "process/start"
                             && request["params"]["argv"]
@@ -804,12 +804,16 @@ async fn cached_executor_mcp_cannot_read_host_token_after_capability_downgrade()
     assert!(
         http_requests
             .iter()
-            .any(|request| request["params"]["headers"].to_string().contains(TOKEN_ENV))
+            .any(|(_, request)| request["params"]["headers"].to_string().contains(TOKEN_ENV))
+    );
+    assert!(
+        http_requests.iter().all(|(legacy, _)| !legacy),
+        "the downgraded executor received an MCP HTTP request"
     );
     assert!(
         http_requests
             .iter()
-            .all(|request| !request.to_string().contains(HOST_TOKEN)),
+            .all(|(_, request)| !request.to_string().contains(HOST_TOKEN)),
         "worker credentials reached executor HTTP requests"
     );
     let output = request.function_call_output(CALL_ID);
@@ -818,11 +822,12 @@ async fn cached_executor_mcp_cannot_read_host_token_after_capability_downgrade()
             .as_array()
             .is_some_and(|items| items.iter().any(|item| {
                 item["type"] == "input_text"
-                    && item["text"]
-                        .as_str()
-                        .is_some_and(|text| text == "MCP tool is no longer available")
+                    && item["text"].as_str().is_some_and(|text| {
+                        text.contains("requires executor-side environment credential resolution")
+                            && text.ends_with("(host fallback is disabled)")
+                    })
             })),
-        "expected cached tool rejection before executor credential access: {output}"
+        "expected cached MCP startup to fail closed after the executor downgrade: {output}"
     );
     assert!(
         !output.to_string().contains(HOST_TOKEN),
