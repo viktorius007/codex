@@ -373,6 +373,12 @@ async fn start_parent_turn_and_wait_for_child(
     .await?;
     let started: TurnStartResponse =
         serde_json::from_value(websocket::read_response_for_id(ws, id).await?.result)?;
+    // A user prompt can steer an active parent wake and inherit its root turn.
+    let root_turn_id = started
+        .turn
+        .root_turn_id
+        .as_deref()
+        .context("root turn ID")?;
     let mut parent_completed = false;
     let mut child_id = None;
     loop {
@@ -380,7 +386,7 @@ async fn start_parent_turn_and_wait_for_child(
         let completion: TurnCompletedNotification =
             serde_json::from_value(completion.params.context("completion params")?)?;
         let turn = completion.turn;
-        if turn.root_turn_id.as_deref() != Some(started.turn.id.as_str()) {
+        if turn.root_turn_id.as_deref() != Some(root_turn_id) {
             continue;
         }
         assert_eq!(turn.status, TurnStatus::Completed, "{:?}", turn.error);
