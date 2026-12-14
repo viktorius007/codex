@@ -606,10 +606,10 @@ enabled_tools = []
     wiremock::Mock::given(wiremock::matchers::method("POST"))
         .and(wiremock::matchers::path("/v1/responses"))
         .and(wiremock::matchers::header("thread-id", parent.id.clone()))
-        .with_priority(255)
         .respond_with(responses::sse_response(responses::sse(vec![
             responses::ev_completed("child-result-received"),
         ])))
+        .with_priority(255)
         .mount(&server)
         .await;
     let mut child_id = None;
