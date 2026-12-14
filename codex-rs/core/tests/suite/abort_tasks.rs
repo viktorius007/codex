@@ -3,6 +3,9 @@ use codex_core::CodexThread;
 use codex_core::RecoverTurnRequest;
 use codex_core::SuspendTurnOutcome;
 use codex_core::TurnInputRequest;
+use codex_extension_api::AsyncResultAdmissionContributor;
+use codex_extension_api::AsyncResultAdmissionDecision;
+use codex_extension_api::AsyncResultAdmissionInput;
 use codex_extension_api::ExtensionFuture;
 use codex_extension_api::TurnLifecycleContributor;
 use codex_extension_api::TurnStartInput;
@@ -131,6 +134,30 @@ impl ChildCompletionGate {
     }
 }
 
+impl AsyncResultAdmissionContributor for ChildCompletionGate {
+    fn decide<'a>(
+        &'a self,
+        input: AsyncResultAdmissionInput<'a>,
+    ) -> ExtensionFuture<'a, AsyncResultAdmissionDecision> {
+        Box::pin(async move {
+            let denied_ids = if self.scenario.wakes_root() {
+                Vec::new()
+            } else {
+                // Preserve the staged result until suspension can save it.
+                input
+                    .candidates
+                    .iter()
+                    .map(|candidate| candidate.id)
+                    .collect()
+            };
+            AsyncResultAdmissionDecision {
+                denied_ids,
+                permit: None,
+            }
+        })
+    }
+}
+
 impl TurnLifecycleContributor for ChildCompletionGate {
     fn on_turn_start<'a>(&'a self, input: TurnStartInput<'a>) -> ExtensionFuture<'a, ()> {
         let is_root = input.thread_store.level_id() == input.session_store.level_id();
@@ -185,6 +212,7 @@ async fn start_active_tree(
         });
     if let Some(gate) = finishing {
         let mut extensions = codex_extension_api::ExtensionRegistryBuilder::new();
+        extensions.async_result_admission_contributor(gate.clone());
         extensions.turn_lifecycle_contributor(gate.clone());
         extensions.thread_lifecycle_contributor(Arc::new(ThreadIdle));
         builder = builder.with_extensions(Arc::new(extensions.build()));
@@ -417,6 +445,20 @@ async fn graceful_suspend_preserves_a_finishing_child_result(
         }
         ChildHandoff::ParentEvicted => {
             ThreadIdle::wait(&worker).await;
+            let leaf_id = codex_protocol::ThreadId::from_string(
+                gate.child.get().expect("finishing leaf ID"),
+            )?;
+            let leaf = source.thread_manager.get_thread(leaf_id).await?;
+            assert_eq!(
+                source
+                    .thread_manager
+                    .try_evict_v2_thread(Arc::clone(&worker))
+                    .await?,
+                codex_core::ThreadEvictionOutcome::Busy,
+                "the leaf retains its parent until it publishes its result"
+            );
+            gate.release.notify_one();
+            ThreadIdle::wait(&leaf).await;
             assert_eq!(
                 source
                     .thread_manager
@@ -435,7 +477,10 @@ async fn graceful_suspend_preserves_a_finishing_child_result(
     }
     let drain = source.thread_manager.suspend_agent_tree(&source.codex);
     tokio::pin!(drain);
-    if scenario != ChildHandoff::QueuedBeforeSuspend {
+    if !matches!(
+        scenario,
+        ChildHandoff::QueuedBeforeSuspend | ChildHandoff::ParentEvicted
+    ) {
         assert!(futures::poll!(drain.as_mut()).is_pending());
         gate.release.notify_one();
     }

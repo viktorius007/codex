@@ -2073,31 +2073,28 @@ async fn multi_agent_v2_followup_task_completion_notifies_parent_on_every_turn()
         .input_queue
         .drain_next_async_results()
         .await;
-    assert_eq!(
-        notifications,
-        vec![
-            crate::session::TurnInput::InterAgentCommunication(
-                InterAgentCommunication::new(
-                    worker_path.clone(),
-                    AgentPath::root(),
-                    Vec::new(),
-                    first_notification,
-                    /*trigger_turn*/ true,
-                )
-                .into()
-            ),
-            crate::session::TurnInput::InterAgentCommunication(
-                InterAgentCommunication::new(
-                    worker_path,
-                    AgentPath::root(),
-                    Vec::new(),
-                    second_notification,
-                    /*trigger_turn*/ true,
-                )
-                .into()
-            ),
-        ]
-    );
+    let [first, second] = notifications.as_slice() else {
+        panic!("expected one result for each child turn, got {notifications:?}");
+    };
+    let mut ids = Vec::new();
+    for (notification, content) in [(first, first_notification), (second, second_notification)] {
+        let crate::session::TurnInput::InterAgentCommunication(mail) = notification else {
+            panic!("expected a child result, got {notification:?}");
+        };
+        let mut expected = InterAgentCommunication::new(
+            worker_path.clone(),
+            AgentPath::root(),
+            Vec::new(),
+            content,
+            /*trigger_turn*/ false,
+        );
+        ids.push(mail.id.clone().expect("terminal result has a message ID"));
+        expected.id.clone_from(&mail.id);
+        assert_eq!(**mail, expected);
+        assert!(mail.is_terminal_result());
+        assert!(mail.awaits_result_write());
+    }
+    assert_ne!(ids[0], ids[1]);
     assert_eq!(
         root.thread
             .session
