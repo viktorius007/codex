@@ -171,16 +171,7 @@ pub(crate) fn exit_watcher(
         if let Some(network_denial_monitor) = network_denial_monitor {
             let _ = network_denial_monitor.await;
         }
-        if wake_on_exit.is_some() {
-            // The process can exit between the initial collection deadline and
-            // returning its session ID. Wait until that response has been decided.
-            process
-                .output_handles()
-                .collection_finished
-                .cancelled()
-                .await;
-        }
-        let _interaction_guard = interaction_lock.lock_owned().await;
+        let interaction_guard = Arc::clone(&interaction_lock).lock_owned().await;
 
         let duration = Instant::now().saturating_duration_since(started_at);
         let plugin_metrics_sidecar = plugin_metrics_sidecar
@@ -192,7 +183,10 @@ pub(crate) fn exit_watcher(
         } else {
             process.exit_code().unwrap_or(-1)
         };
-        let completion = if wake_on_exit.is_some_and(|armed| armed.load(Ordering::Acquire)) {
+        let completion = if wake_on_exit
+            .as_ref()
+            .is_some_and(|armed| armed.load(Ordering::Acquire))
+        {
             let output = resolve_aggregated_output(&output_buffer, String::new()).await;
             Some(ContextualUserFragment::into(ExecCompletion::new(
                 &call_id, process_id, &command, exit_code, &output,
@@ -248,16 +242,29 @@ pub(crate) fn exit_watcher(
             )
             .await;
         }
-        if let (Some(completion), Some(origin_turn_store)) = (completion, origin_turn_store)
-            && !session_ref
-                .services
-                .unified_exec_manager
-                .startup_publications
-                .is_closed()
+        drop(interaction_guard);
+        if let (Some(completion), Some(origin_turn_store), Some(armed)) =
+            (completion, origin_turn_store, wake_on_exit)
         {
-            session_ref
-                .inject_or_start(vec![completion], origin_turn_store)
+            // An unrelated approval can pause tool results. Publish the terminal
+            // event before waiting to learn whether the model got a session ID.
+            process
+                .output_handles()
+                .collection_finished
+                .cancelled()
                 .await;
+            let _interaction_guard = interaction_lock.lock_owned().await;
+            if armed.load(Ordering::Acquire)
+                && !session_ref
+                    .services
+                    .unified_exec_manager
+                    .startup_publications
+                    .is_closed()
+            {
+                session_ref
+                    .inject_or_start(vec![completion], origin_turn_store)
+                    .await;
+            }
         }
     }
 }
