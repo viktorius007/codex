@@ -602,6 +602,16 @@ enabled_tools = []
         .build_initialized()
         .await?;
     let parent = mcp.start_thread(ThreadStartParams::default()).await?.thread;
+    // A V2 completion can independently wake the parent between the scripted user turns.
+    wiremock::Mock::given(wiremock::matchers::method("POST"))
+        .and(wiremock::matchers::path("/v1/responses"))
+        .and(wiremock::matchers::header("thread-id", parent.id.clone()))
+        .with_priority(255)
+        .respond_with(responses::sse_response(responses::sse(vec![
+            responses::ev_completed("child-result-received"),
+        ])))
+        .mount(&server)
+        .await;
     let mut child_id = None;
 
     for (tool, args) in [
@@ -621,9 +631,18 @@ enabled_tools = []
         ),
     ] {
         let call_id = format!("idle-eviction-{tool}");
+        let prompt = format!("Run {tool}");
+        let parent_id = parent.id.clone();
+        let expected_prompt = prompt.clone();
         let _call = responses::mount_sse_once_match(
             &server,
-            wiremock::matchers::header("thread-id", parent.id.clone()),
+            move |request: &wiremock::Request| {
+                request
+                    .headers
+                    .get("thread-id")
+                    .is_some_and(|id| id == parent_id.as_str())
+                    && String::from_utf8_lossy(&request.body).contains(&expected_prompt)
+            },
             responses::sse(vec![
                 responses::ev_function_call_with_namespace(
                     &call_id,
@@ -682,7 +701,7 @@ enabled_tools = []
             mcp.start_turn_and_wait_for_completion(TurnStartParams {
                 thread_id: parent.id.clone(),
                 input: vec![V2UserInput::Text {
-                    text: format!("Run {tool}"),
+                    text: prompt,
                     text_elements: Vec::new(),
                 }],
                 ..Default::default()
