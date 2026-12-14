@@ -92,7 +92,11 @@ impl codex_code_mode::CodeModeSession for WaitTestSession {
                 Ok(codex_code_mode::WaitOutcome::LiveCell(
                     codex_code_mode::RuntimeResponse::Yielded {
                         cell_id: request.cell_id,
-                        content_items: Vec::new(),
+                        content_items: vec![
+                            codex_code_mode::FunctionCallOutputContentItem::InputText {
+                                text: "live cell output".to_string(),
+                            },
+                        ],
                         code_mode_host_duration: None,
                     },
                 ))
