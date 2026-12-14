@@ -10,13 +10,20 @@ use anyhow::Result;
 use pretty_assertions::assert_eq;
 use tempfile::TempDir;
 
+use super::DISABLED_HOOKS_PATH;
 use super::GitOperation;
 use super::configured_filters;
 use super::git_output;
 use super::git_stdout;
 
 fn setup_git(cwd: &Path, args: &[&str]) -> Result<()> {
-    let output = Command::new("git").current_dir(cwd).args(args).output()?;
+    // Fixture commits must not start global hooks that keep operating on this repository.
+    let output = Command::new("git")
+        .current_dir(cwd)
+        .arg("-c")
+        .arg(format!("core.hooksPath={DISABLED_HOOKS_PATH}"))
+        .args(args)
+        .output()?;
     if !output.status.success() {
         anyhow::bail!(
             "git setup failed: {}",
