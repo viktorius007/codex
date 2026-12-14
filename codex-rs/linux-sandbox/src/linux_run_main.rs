@@ -445,7 +445,9 @@ pub fn run_main() -> ! {
             codex_process_hardening::disable_process_dumping()
                 .unwrap_or_else(|err| panic!("failed to protect the sandbox supervisor: {err}"));
         }
-        let launcher_watch = launcher_lifetime.map(LauncherWatch::new);
+        let bwrap_monitor = (transparent_tcp && inherit_pid_namespace).then_some(caller_pid);
+        let launcher_watch =
+            launcher_lifetime.map(|launcher| LauncherWatch::new(launcher, bwrap_monitor));
         let supervisor_pid = unsafe { libc::getpid() };
         let signal_mask = ForwardedSignalMask::block();
         let command_pid = unsafe { libc::fork() };

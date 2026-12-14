@@ -7,14 +7,13 @@ use std::os::fd::FromRawFd;
 
 pub(super) fn open_launcher_lifetime() -> File {
     // Capture our identity before the optional supervisors fork or exec.
-    let fd = rustix::process::pidfd_open(
-        rustix::process::getpid(),
-        rustix::process::PidfdFlags::empty(),
-    )
-    .map_err(io::Error::from)
-    .and_then(crate::proxy_lifecycle::move_fd_above_stdio)
-    .unwrap_or_else(|err| panic!("failed to open sandbox launcher pidfd: {err}"));
-    File::from(fd)
+    open_lifetime(rustix::process::getpid())
+        .unwrap_or_else(|err| panic!("failed to open sandbox launcher pidfd: {err}"))
+}
+
+fn open_lifetime(pid: rustix::process::Pid) -> io::Result<File> {
+    let fd = rustix::process::pidfd_open(pid, rustix::process::PidfdFlags::empty())?;
+    Ok(File::from(crate::proxy_lifecycle::move_fd_above_stdio(fd)?))
 }
 
 pub(super) fn take_launcher_lifetime(fd: libc::c_int) -> File {
@@ -31,13 +30,33 @@ pub(super) fn take_launcher_lifetime(fd: libc::c_int) -> File {
 
 pub(super) struct LauncherWatch {
     launcher: File,
+    bwrap_monitor: Option<File>,
     child_signal: File,
     blocked: libc::sigset_t,
     child_signal_was_blocked: bool,
 }
 
 impl LauncherWatch {
-    pub(super) fn new(launcher: File) -> Self {
+    pub(super) fn new(launcher: File, bwrap_monitor: Option<libc::pid_t>) -> Self {
+        let bwrap_monitor = bwrap_monitor.map(|pid| {
+            let pid = rustix::process::Pid::from_raw(pid)
+                .unwrap_or_else(|| panic!("invalid Bubblewrap monitor PID: {pid}"));
+            let lifetime = open_lifetime(pid)
+                .unwrap_or_else(|err| panic!("failed to open Bubblewrap monitor pidfd: {err}"));
+            // Replace Bubblewrap's immediate SIGKILL with a watch on the same
+            // process so we can kill the separate workload group first.
+            // No workload has been forked at this point.
+            if unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, 0) } < 0 {
+                let err = io::Error::last_os_error();
+                panic!("failed to clear sandbox supervisor parent-death signal: {err}");
+            }
+            assert_eq!(
+                rustix::process::getppid(),
+                Some(pid),
+                "Bubblewrap monitor exited before workload startup"
+            );
+            lifetime
+        });
         let mut blocked: libc::sigset_t = unsafe { std::mem::zeroed() };
         let mut previous: libc::sigset_t = unsafe { std::mem::zeroed() };
         // Block before forking or starting relay threads so only signalfd
@@ -61,6 +80,7 @@ impl LauncherWatch {
         }
         Self {
             launcher,
+            bwrap_monitor,
             // SAFETY: signalfd returned a new owned descriptor.
             child_signal: unsafe { File::from_raw_fd(fd) },
             blocked,
@@ -68,7 +88,7 @@ impl LauncherWatch {
         }
     }
 
-    /// Return the next reaped child, or None when the launcher has exited.
+    /// Return the next reaped child, or None when the launcher or monitor exits.
     pub(super) fn wait_for_child(&self) -> Option<(libc::pid_t, libc::c_int)> {
         loop {
             // Reap before blocking. Multiple children may share one SIGCHLD.
@@ -88,18 +108,24 @@ impl LauncherWatch {
                     events: libc::POLLIN,
                     revents: 0,
                 },
+                libc::pollfd {
+                    fd: self.bwrap_monitor.as_ref().map_or(-1, AsRawFd::as_raw_fd),
+                    events: libc::POLLIN,
+                    revents: 0,
+                },
             ];
             if unsafe { libc::poll(events.as_mut_ptr(), events.len() as libc::nfds_t, -1) } < 0 {
                 let err = io::Error::last_os_error();
                 if err.raw_os_error() == Some(libc::EINTR) {
                     continue;
                 }
-                panic!("failed to observe sandbox launcher: {err}");
+                panic!("failed to observe sandbox lifetime: {err}");
             }
-            if events[0].revents != 0 {
+            let [launcher, child_signal, bwrap_monitor] = events;
+            if launcher.revents != 0 || bwrap_monitor.revents != 0 {
                 return None;
             }
-            if events[1].revents != 0 {
+            if child_signal.revents != 0 {
                 let mut signal: libc::signalfd_siginfo = unsafe { std::mem::zeroed() };
                 let result = unsafe {
                     libc::read(
