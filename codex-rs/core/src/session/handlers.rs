@@ -528,16 +528,18 @@ pub(super) async fn shutdown_session_runtime(sess: &Arc<Session>) {
             .await;
     }
     // A draining host can reject an idle root's wake and then shut down normally.
-    // Evicted workers must keep their mailbox and asynchronous results for reload.
+    // Leave a worker's controller mail in place, including when a reload fails
+    // before the new worker has taken ownership of its mailbox.
     let is_suspending = runtime.suspension_root().is_some();
     let mut pending = if is_suspending
-        || sess
-            .input_queue
-            .has_mailbox_items_matching(|mail| {
-                mail.recipient.is_root()
-                    && mail.kind() == Some(AgentCommunicationKind::ParentMessage)
-            })
-            .await
+        || (is_root
+            && sess
+                .input_queue
+                .has_mailbox_items_matching(|mail| {
+                    mail.recipient.is_root()
+                        && mail.kind() == Some(AgentCommunicationKind::ParentMessage)
+                })
+                .await)
     {
         sess.input_queue
             .drain_mailbox()
