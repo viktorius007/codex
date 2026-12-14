@@ -5,8 +5,10 @@ use anyhow::Context;
 use app_test_support::MockResponsesConfig;
 use app_test_support::TestAppServer;
 use codex_app_server_protocol::ThreadStartParams;
+use codex_app_server_protocol::TurnCompletedNotification;
 use codex_app_server_protocol::TurnStartParams;
 use codex_app_server_protocol::TurnStartResponse;
+use codex_app_server_protocol::TurnStatus;
 use codex_app_server_protocol::UserInput;
 use codex_features::Feature;
 use codex_message_board_mcp::AppServerNotifications;
@@ -160,51 +162,57 @@ async fn board_tools_share_multi_agent_namespace(
     websocket::send_initialize_request(&mut ws, /*id*/ 1, "board-notifications").await?;
     websocket::read_response_for_id(&mut ws, /*id*/ 1).await?;
     let root = websocket::start_thread(&mut ws, /*id*/ 2).await?;
-    // Parent and child requests can arrive in either order. Give both terminal answers
-    // so late child results stay queued instead of extending the parent's turn.
-    responses::mount_sse_sequence(
-        &server,
-        vec![
-            responses::sse(vec![
-                responses::ev_function_call_with_namespace(
-                    "spawn-notification-recipient",
-                    namespace,
-                    "spawn_agent",
-                    r#"{"task_name":"worker","message":"Say ready.","fork_turns":"none"}"#,
-                ),
-                responses::ev_completed("spawn-recipient"),
-            ]),
-            responses::sse(vec![
-                responses::ev_assistant_message("recipient-ready-message", "Ready."),
-                responses::ev_completed("recipient-ready"),
-            ]),
-            responses::sse(vec![
-                responses::ev_assistant_message("parent-ready-message", "Ready."),
-                responses::ev_completed("parent-ready"),
-            ]),
-        ],
-    )
+    const SPAWN_PROMPT: &str = "Spawn a worker.";
+    const FOLLOWUP_PROMPT: &str = "Follow up with the worker.";
+    const SPAWN_CALL: &str = "spawn-notification-recipient";
+    const FOLLOWUP_CALL: &str = "consume-notification";
+    let spawn = responses::sse(vec![
+        responses::ev_function_call_with_namespace(
+            SPAWN_CALL,
+            namespace,
+            "spawn_agent",
+            r#"{"task_name":"worker","message":"Say ready.","fork_turns":"none"}"#,
+        ),
+        responses::ev_completed("spawn-recipient"),
+    ]);
+    let followup = responses::sse(vec![
+        responses::ev_function_call_with_namespace(
+            FOLLOWUP_CALL,
+            namespace,
+            "followup_task",
+            r#"{"target":"/root/worker","message":"Read the notification."}"#,
+        ),
+        responses::ev_completed("resume-recipient"),
+    ]);
+    let done = responses::sse(vec![
+        responses::ev_assistant_message("done-message", "Done."),
+        responses::ev_completed("done-response"),
+    ]);
+    // Child completions can wake a new parent turn. Route commands by their request
+    // contents so either thread can finish, including any automatic parent wakes.
+    let root_for_mock = root.clone();
+    let delivered = responses::mount_response_handler(&server, move |request| {
+        let thread = request.header("thread-id");
+        let messages = request.message_input_texts("user");
+        let body = match (thread.as_deref(), messages.last().map(String::as_str)) {
+            (Some(thread), Some(SPAWN_PROMPT))
+                if thread == root_for_mock && !request.has_function_call(SPAWN_CALL) =>
+            {
+                &spawn
+            }
+            (Some(thread), Some(FOLLOWUP_PROMPT))
+                if thread == root_for_mock && !request.has_function_call(FOLLOWUP_CALL) =>
+            {
+                &followup
+            }
+            _ => &done,
+        };
+        responses::sse_response(body.clone())
+    })
     .await;
-    websocket::send_request(
-        &mut ws,
-        "turn/start",
-        /*id*/ 3,
-        Some(json!({"threadId":root,"input":[{"type":"text","text":"Spawn a worker."}]})),
-    )
-    .await?;
-    let mut child_id = None;
-    for _ in 0..2 {
-        let completion = websocket::read_notification_for_method(&mut ws, "turn/completed").await?;
-        let params = completion.params.context("completion params")?;
-        assert_eq!(params["turn"]["status"], "completed");
-        let thread_id = params["threadId"].as_str().context("completed thread")?;
-        if thread_id != root {
-            child_id = Some(ThreadId::from_string(thread_id)?);
-        }
-    }
-
+    let child_id =
+        start_parent_turn_and_wait_for_child(&mut ws, /*id*/ 3, &root, SPAWN_PROMPT).await?;
     let root_id = ThreadId::from_string(&root)?;
-    let child_id = child_id.context("native child")?;
     let host = Arc::new(board_host::Host {
         members: [
             (root_id, AgentPath::root()),
@@ -306,45 +314,9 @@ async fn board_tools_share_multi_agent_namespace(
     }
 
     // Queue-only mail must be available when the parent follows up with its idle child.
-    let delivered = responses::mount_sse_sequence(
-        &server,
-        vec![
-            responses::sse(vec![
-                responses::ev_function_call_with_namespace(
-                    "consume-notification",
-                    namespace,
-                    "followup_task",
-                    r#"{"target":"/root/worker","message":"Read the notification."}"#,
-                ),
-                responses::ev_completed("resume-recipient"),
-            ]),
-            responses::sse(vec![
-                responses::ev_assistant_message("notification-consumed-message", "Done."),
-                responses::ev_completed("notification-consumed"),
-            ]),
-            responses::sse(vec![
-                responses::ev_assistant_message("parent-complete-message", "Done."),
-                responses::ev_completed("parent-complete"),
-            ]),
-        ],
-    )
-    .await;
-    websocket::send_request(
-        &mut ws,
-        "turn/start",
-        /*id*/ 5,
-        Some(
-            json!({"threadId":root,"input":[{"type":"text","text":"Follow up with the worker."}]}),
-        ),
-    )
-    .await?;
-    for _ in 0..2 {
-        let completion = websocket::read_notification_for_method(&mut ws, "turn/completed").await?;
-        assert_eq!(
-            completion.params.context("completion params")?["turn"]["status"],
-            "completed"
-        );
-    }
+    let followed_up_child =
+        start_parent_turn_and_wait_for_child(&mut ws, /*id*/ 5, &root, FOLLOWUP_PROMPT).await?;
+    assert_eq!(followed_up_child, child_id);
     let delivered_items = delivered
         .requests()
         .into_iter()
@@ -384,4 +356,41 @@ async fn board_tools_share_multi_agent_namespace(
     board_process.kill().await?;
     app_process.kill().await?;
     Ok(())
+}
+
+async fn start_parent_turn_and_wait_for_child(
+    ws: &mut websocket::WsClient,
+    id: i64,
+    root: &str,
+    prompt: &str,
+) -> anyhow::Result<ThreadId> {
+    websocket::send_request(
+        ws,
+        "turn/start",
+        id,
+        Some(json!({"threadId": root, "input": [{"type": "text", "text": prompt}]})),
+    )
+    .await?;
+    let started: TurnStartResponse =
+        serde_json::from_value(websocket::read_response_for_id(ws, id).await?.result)?;
+    let mut parent_completed = false;
+    let mut child_id = None;
+    loop {
+        let completion = websocket::read_notification_for_method(ws, "turn/completed").await?;
+        let completion: TurnCompletedNotification =
+            serde_json::from_value(completion.params.context("completion params")?)?;
+        let turn = completion.turn;
+        if turn.root_turn_id.as_deref() != Some(started.turn.id.as_str()) {
+            continue;
+        }
+        assert_eq!(turn.status, TurnStatus::Completed, "{:?}", turn.error);
+        if completion.thread_id != root {
+            child_id = Some(ThreadId::from_string(&completion.thread_id)?);
+        } else if turn.id == started.turn.id {
+            parent_completed = true;
+        }
+        if parent_completed && let Some(child_id) = child_id {
+            return Ok(child_id);
+        }
+    }
 }
