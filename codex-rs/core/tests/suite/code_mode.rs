@@ -2497,19 +2497,18 @@ async fn websocket_custom_provider_omits_private_exec_and_late_wait_results_on_r
                 yield_control(); await pending; text('done')";
     let mut exec = ev_custom_tool_call("call-events", "exec", code);
     exec["item"]["id"] = "exec-events".into();
-    let wait = |id, ms| {
-        let args = serde_json::json!({"cell_id":"1", "yield_time_ms":ms});
-        let call = responses::ev_function_call(id, "wait", &args.to_string());
-        vec![ev_response_created(id), call, ev_completed(id)]
-    };
+    let wait = responses::ev_function_call(
+        "wait",
+        "wait",
+        &serde_json::json!({"cell_id":"1", "yield_time_ms":10_000}).to_string(),
+    );
     // Each of the first two sockets closes before completing the tool-output request.
     let switch = ev_response_created("interrupted");
     let server = responses::start_websocket_server(vec![
         vec![
             vec![ev_response_created("warmup"), ev_completed("warmup")],
             vec![ev_response_created("resp-1"), exec, ev_completed("resp-1")],
-            wait("poll", /*ms*/ 1),
-            wait("wait", /*ms*/ 10_000),
+            vec![ev_response_created("wait"), wait, ev_completed("wait")],
             vec![],
         ],
         vec![vec![switch.clone()]],
@@ -2517,7 +2516,6 @@ async fn websocket_custom_provider_omits_private_exec_and_late_wait_results_on_r
     ])
     .await;
     let release = server.gate_response_event(&switch);
-    let poll = server.gate_response_event(&ev_response_created("poll"));
     let mut builder = case
         .builder(apps_server.chatgpt_base_url, AuthMode::Headers)
         .with_config(|config| {
@@ -2530,11 +2528,10 @@ async fn websocket_custom_provider_omits_private_exec_and_late_wait_results_on_r
         });
     let test = builder.build_with_prewarmed_websocket(&server).await?;
     let rotate = async {
-        // Yield can precede admission. Poll while the admitted result is still held.
+        // Keep the result pending until the model receives the initial exec output.
         admitted.await?;
-        poll.send(()).unwrap();
         server
-            .wait_for_request(/*connection_index*/ 0, /*request_index*/ 3)
+            .wait_for_request(/*connection_index*/ 0, /*request_index*/ 2)
             .await;
         release_result.send(())?;
         tokio::time::timeout(
@@ -2566,7 +2563,7 @@ async fn websocket_custom_provider_omits_private_exec_and_late_wait_results_on_r
     let connections = server.connections();
     assert_eq!(
         connections.iter().map(Vec::len).collect::<Vec<_>>(),
-        [5, 1, 1]
+        [4, 1, 1]
     );
     assert_eq!(connections[0][0].body_json()["generate"], false);
     let delta = connections[0][2].body_json();
@@ -2627,9 +2624,9 @@ async fn websocket_custom_provider_omits_private_exec_and_late_wait_results_on_r
     }
     let late_on_exec = calls.len() == 3;
     assert_eq!(delta["input"], serde_json::json!([output]));
-    let polled = connections[0][3].body_json();
-    // A call first reported after the exec yields belongs to the poll output.
-    let before = if late_on_exec { &delta } else { &polled };
+    let completed = connections[0][3].body_json();
+    // A call first reported after the exec yields belongs to the wait output.
+    let before = if late_on_exec { &delta } else { &completed };
     let bound = before["input"].as_array().unwrap().last().unwrap();
     let origin = input
         .iter_mut()
@@ -2642,7 +2639,6 @@ async fn websocket_custom_provider_omits_private_exec_and_late_wait_results_on_r
     assert!(call.get("tool_result_call_id").is_none());
     assert!(!retry.to_string().contains("late private result"));
     assert_eq!(retry, expected);
-    let completed = connections[0][4].body_json();
     let wait_output = expected["input"].as_array().unwrap().last().unwrap();
     assert_eq!(wait_output["call_id"], "wait");
     if completed.get("previous_response_id").is_some() {
