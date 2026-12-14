@@ -10,8 +10,11 @@ use std::sync::OnceLock;
 
 use crate::bundled_bwrap;
 use crate::bundled_bwrap::BundledBwrapLauncher;
+use crate::bwrap::DEV_WITHOUT_FD_FLAG;
 use crate::exec_util::argv_to_cstrings;
 use crate::exec_util::make_files_inheritable;
+use crate::mounts::Mount;
+use crate::mounts::Op;
 use codex_protocol::permissions::FileSystemSandboxPolicy;
 use codex_sandboxing::ExecutableCandidate;
 use codex_utils_absolute_path::AbsolutePathBuf;
@@ -29,6 +32,7 @@ struct SystemBwrapLauncher {
     program: AbsolutePathBuf,
     supports_argv0: bool,
     supports_fd_binds: bool,
+    supports_dev_without_fd: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,6 +40,7 @@ struct SystemBwrapCapabilities {
     supports_argv0: bool,
     supports_perms: bool,
     supports_fd_binds: bool,
+    supports_dev_without_fd: bool,
 }
 
 static LAUNCHER: OnceLock<BubblewrapLauncher> = OnceLock::new();
@@ -107,6 +112,7 @@ pub(crate) enum FdMountSupport {
 pub(crate) fn initialize_bwrap_launcher(
     file_system_policy: &FileSystemSandboxPolicy,
     sandbox_policy_cwd: &Path,
+    mounts: &[Mount],
     require_system: bool,
     bundled: Option<File>,
     require_sealed_bundle: bool,
@@ -114,13 +120,22 @@ pub(crate) fn initialize_bwrap_launcher(
     fd_mounts: FdMountSupport,
 ) -> Option<&'static ExecutableCandidate> {
     let launcher = LAUNCHER.get_or_init(|| {
+        let needs_dev_without_fd = mounts
+            .iter()
+            .any(|mount| matches!(mount.op, Op::DevWithoutFd));
         if let Some(candidate) = ExecutableCandidate::system_bwrap(file_system_policy, sandbox_policy_cwd)
             && let Some(launcher) = system_bwrap_launcher_for_path(candidate.program())
             && (launcher.supports_fd_binds || matches!(fd_mounts, FdMountSupport::AllowLegacy))
+            && (!needs_dev_without_fd || launcher.supports_dev_without_fd)
         {
             return BubblewrapLauncher::System(launcher, candidate);
         }
 
+        if require_system && needs_dev_without_fd {
+            panic!(
+                "transparent TCP with a /dev/fd denial requires bubblewrap with {DEV_WITHOUT_FD_FLAG} support on PATH"
+            );
+        }
         if require_system {
             panic!("transparent TCP requires a supported distro bubblewrap on PATH");
         }
@@ -140,6 +155,9 @@ pub(crate) fn initialize_bwrap_launcher(
             Some(launcher) => BubblewrapLauncher::Bundled(launcher),
             None if matches!(fd_mounts, FdMountSupport::RequireNative) => {
                 panic!("credential projection requires bubblewrap with native descriptor mounts")
+            }
+            None if needs_dev_without_fd => {
+                panic!("denying /dev/fd requires a bundled bubblewrap or {DEV_WITHOUT_FD_FLAG} support on PATH")
             }
             None => BubblewrapLauncher::Unavailable,
         }
@@ -174,6 +192,7 @@ fn system_bwrap_launcher_for_path_with_probe(
         supports_argv0,
         supports_perms: true,
         supports_fd_binds,
+        supports_dev_without_fd,
     }) = system_bwrap_capabilities(system_bwrap_path)
     else {
         return None;
@@ -189,6 +208,7 @@ fn system_bwrap_launcher_for_path_with_probe(
         program: system_bwrap_path,
         supports_argv0,
         supports_fd_binds,
+        supports_dev_without_fd,
     })
 }
 
@@ -222,6 +242,8 @@ fn system_bwrap_capabilities(system_bwrap_path: &Path) -> Option<SystemBwrapCapa
         supports_fd_binds: ["--bind-fd", "--ro-bind-fd"]
             .iter()
             .all(|flag| stdout.contains(flag) || stderr.contains(flag)),
+        supports_dev_without_fd: stdout.contains(DEV_WITHOUT_FD_FLAG)
+            || stderr.contains(DEV_WITHOUT_FD_FLAG),
     })
 }
 

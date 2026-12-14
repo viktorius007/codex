@@ -46,6 +46,9 @@ use ignore::overrides::OverrideBuilder;
 use indexmap::IndexMap;
 use indexmap::IndexSet;
 
+pub(crate) const DEV_WITHOUT_FD_FLAG: &str = "--dev-no-fd";
+const DEV_FD_PATH: &str = "/dev/fd";
+
 /// Linux "platform defaults" that keep common system binaries and dynamic
 /// libraries readable when a split filesystem policy requests `:minimal`.
 ///
@@ -159,7 +162,7 @@ impl ProcAccess {
                 .then_some(parts.as_path())
         });
         if Path::new("/proc").starts_with(path)
-            || path.starts_with("/dev/fd")
+            || path.starts_with(DEV_FD_PATH)
             || process_subpath.is_some_and(|subpath| {
                 // A regular file directly beside fd (e.g. environ) cannot cover it.
                 // Keep aliases and unknown mount targets conservative.
@@ -924,6 +927,15 @@ pub(crate) fn create_filesystem_plan(
     for path in synthetic_roots {
         bwrap_args.mounts.push(Op::RemountReadOnly.at(path));
     }
+    if unreadable_paths.contains(Path::new(DEV_FD_PATH)) {
+        // Bubblewrap normally creates /dev/fd as a symlink, which cannot be covered by
+        // the deny mount. Keep the same private devices and leave this mount point free.
+        for mount in &mut bwrap_args.mounts {
+            if matches!(mount.op, Op::Dev) {
+                mount.op = Op::DevWithoutFd;
+            }
+        }
+    }
     // Never publish a reusable process under a plan different from the one
     // actually handed to Bubblewrap. The executor can still launch it afresh.
     if let Some(expected) = options.expected_helper_mounts
@@ -1390,7 +1402,7 @@ fn append_unreadable_root_args(
     allowed_write_paths: &[PathBuf],
 ) -> Result<()> {
     validate_unreadable_root(unreadable_root, allowed_write_paths)?;
-    if !unreadable_root.exists() {
+    if unreadable_root != Path::new(DEV_FD_PATH) && !unreadable_root.exists() {
         if let Some(first_missing_component) = find_first_non_existent_component(unreadable_root)
             && is_within_allowed_write_paths(&first_missing_component, allowed_write_paths)
         {
@@ -1428,7 +1440,7 @@ fn append_existing_unreadable_path_args(
     unreadable_root: &Path,
     allowed_write_paths: &[PathBuf],
 ) -> Result<()> {
-    if unreadable_root.is_dir() {
+    if unreadable_root == Path::new(DEV_FD_PATH) || unreadable_root.is_dir() {
         bwrap_args.proc_self_fd_access.mask(unreadable_root);
         let mut writable_descendants: Vec<&Path> = allowed_write_paths
             .iter()

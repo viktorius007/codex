@@ -136,6 +136,34 @@ fn proc_self_fd_access_follows_masks_and_the_final_proc_mount() {
 }
 
 #[test]
+fn descriptor_alias_denial_uses_a_private_device_tree_and_a_sealed_mount() {
+    let mut policy = FileSystemSandboxPolicy::read_only();
+    let denied = AbsolutePathBuf::from_absolute_path(DEV_FD_PATH).expect("absolute path");
+    policy.entries.push(FileSystemSandboxEntry::new(
+        denied.into(),
+        FileSystemAccessMode::Deny,
+    ));
+    let plan = create_filesystem_args(&policy, Path::new("/"), BwrapOptions::default())
+        .expect("build mount plan");
+
+    let device_mount = plan
+        .args
+        .windows(2)
+        .position(|args| args == [DEV_WITHOUT_FD_FLAG, "/dev"])
+        .expect("private device tree without the generated descriptor alias");
+    assert!(!plan.args.iter().any(|arg| arg == "--dev"));
+    assert!(plan.args[device_mount + 2..].windows(6).any(|args| args
+        == [
+            "--perms",
+            "000",
+            "--tmpfs",
+            DEV_FD_PATH,
+            "--remount-ro",
+            DEV_FD_PATH
+        ]));
+}
+
+#[test]
 fn full_disk_write_full_network_returns_unwrapped_command() {
     let command = vec!["/bin/true".to_string()];
     let args = create_bwrap_command_args(

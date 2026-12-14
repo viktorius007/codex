@@ -213,7 +213,7 @@ impl MountSnapshot {
                     }
                 }
                 Op::FileMask => ExpectedMount::FileMask,
-                Op::Tmpfs(_) | Op::Dev => ExpectedMount::Tmpfs {
+                Op::Tmpfs(_) | Op::Dev | Op::DevWithoutFd => ExpectedMount::Tmpfs {
                     permissions: mount.op.mode().map(|mode| mode as u16),
                     read_only: false,
                 },

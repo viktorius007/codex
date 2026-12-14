@@ -164,6 +164,7 @@ impl Projection {
                 | Op::Dir(_)
                 | Op::RemountReadOnly
                 | Op::Dev
+                | Op::DevWithoutFd
                 | Op::Proc
                 | Op::FileMask
                 | Op::EmptyFile

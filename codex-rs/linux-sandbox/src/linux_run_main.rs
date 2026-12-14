@@ -738,10 +738,27 @@ fn run_bwrap_with_proc_fallback(
         );
     }
 
-    // Select before the preflight, whose synthetic policy omits writable roots.
+    let launcher_lifetime = open_launcher_lifetime();
+    inner.command.insert(
+        1,
+        format!("--launcher-lifetime-fd={}", launcher_lifetime.as_raw_fd()),
+    );
+    let build_command = |options: BwrapOptions<'_>| {
+        build_bwrap_argv(
+            inner.command.clone(),
+            file_system_sandbox_policy,
+            sandbox_policy_cwd,
+            command_cwd,
+            options,
+        )
+        .unwrap_or_else(|err| exit_with_bwrap_build_error(err))
+    };
+    let mut plan = Some(build_command(options));
+    // The real mount plan can require features that the synthetic proc probe does not.
     let system_bwrap = initialize_bwrap_launcher(
         file_system_sandbox_policy,
         sandbox_policy_cwd,
+        plan.as_ref().map_or(&[], |plan| plan.mounts.as_slice()),
         transparent_tcp,
         inner.bundled,
         inner.pin_helper && !inner.allow_unsealed_bwrap,
@@ -766,23 +783,12 @@ fn run_bwrap_with_proc_fallback(
         // Keep the retry silent so sandbox-internal diagnostics do not leak into the
         // child process stderr stream.
         options.mount_proc = false;
+        plan = Some(build_command(options));
     }
 
-    let launcher_lifetime = open_launcher_lifetime();
-    inner.command.insert(
-        1,
-        format!("--launcher-lifetime-fd={}", launcher_lifetime.as_raw_fd()),
-    );
     let mut replanned = false;
     let mut bwrap_args = loop {
-        let mut bwrap_args = build_bwrap_argv(
-            inner.command.clone(),
-            file_system_sandbox_policy,
-            sandbox_policy_cwd,
-            command_cwd,
-            options,
-        )
-        .unwrap_or_else(|err| exit_with_bwrap_build_error(err));
+        let mut bwrap_args = plan.take().unwrap_or_else(|| build_command(options));
         if matches!(
             options.network_mode,
             BwrapNetworkMode::ProxyOnly | BwrapNetworkMode::PreparedProxy

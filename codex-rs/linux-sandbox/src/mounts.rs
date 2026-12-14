@@ -30,6 +30,8 @@ pub(crate) enum Op {
     RemountReadOnly,
     Symlink(String),
     Dev,
+    /// Private devices without the /dev/fd symlink, so a deny mount can cover that path.
+    DevWithoutFd,
     Proc,
 }
 
@@ -109,6 +111,7 @@ impl BwrapArgs {
                 Op::RemountReadOnly => args.push("--remount-ro".into()),
                 Op::Symlink(link) => args.extend(["--symlink".into(), link.into()]),
                 Op::Dev => args.push("--dev".into()),
+                Op::DevWithoutFd => args.push(crate::bwrap::DEV_WITHOUT_FD_FLAG.into()),
                 Op::Proc => args.push("--proc".into()),
             }
             args.push(dest.into_os_string());

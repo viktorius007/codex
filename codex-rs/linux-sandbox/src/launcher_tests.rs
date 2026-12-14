@@ -16,12 +16,14 @@ fn prefers_system_bwrap_when_help_lists_argv0() {
                 supports_argv0: true,
                 supports_perms: true,
                 supports_fd_binds: true,
+                supports_dev_without_fd: true,
             })
         }),
         Some(SystemBwrapLauncher {
             program: expected,
             supports_argv0: true,
             supports_fd_binds: true,
+            supports_dev_without_fd: true,
         })
     );
 }
@@ -37,12 +39,14 @@ fn prefers_system_bwrap_when_system_bwrap_lacks_argv0() {
                 supports_argv0: false,
                 supports_perms: true,
                 supports_fd_binds: false,
+                supports_dev_without_fd: false,
             })
         }),
         Some(SystemBwrapLauncher {
             program: AbsolutePathBuf::from_absolute_path(fake_bwrap_path).expect("absolute"),
             supports_argv0: false,
             supports_fd_binds: false,
+            supports_dev_without_fd: false,
         })
     );
 }
@@ -57,6 +61,7 @@ fn ignores_system_bwrap_when_system_bwrap_lacks_perms() {
                 supports_argv0: false,
                 supports_perms: false,
                 supports_fd_binds: false,
+                supports_dev_without_fd: false,
             })
         }),
         None
@@ -69,7 +74,7 @@ fn detects_fd_backed_mount_support_in_system_bwrap_help() {
     let fake_bwrap_path = temp_dir.path().join("bwrap");
     codex_utils_cargo_bin::write_executable(
         &fake_bwrap_path,
-        "#!/bin/sh\nprintf '%s\\n' '--as-pid-1' '--perms' '--argv0' '--bind-fd' '--ro-bind-fd'\n",
+        "#!/bin/sh\nprintf '%s\\n' '--as-pid-1' '--perms' '--argv0' '--bind-fd' '--ro-bind-fd' '--dev-no-fd'\n",
     )
     .expect("write fake bubblewrap");
 
@@ -79,6 +84,7 @@ fn detects_fd_backed_mount_support_in_system_bwrap_help() {
             supports_argv0: true,
             supports_perms: true,
             supports_fd_binds: true,
+            supports_dev_without_fd: true,
         })
     );
 }
