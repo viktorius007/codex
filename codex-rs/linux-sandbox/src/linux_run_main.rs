@@ -445,7 +445,7 @@ pub fn run_main() -> ! {
             codex_process_hardening::disable_process_dumping()
                 .unwrap_or_else(|err| panic!("failed to protect the sandbox supervisor: {err}"));
         }
-        let bwrap_monitor = (transparent_tcp && inherit_pid_namespace).then_some(caller_pid);
+        let bwrap_monitor = inherit_pid_namespace.then_some(caller_pid);
         let launcher_watch =
             launcher_lifetime.map(|launcher| LauncherWatch::new(launcher, bwrap_monitor));
         let supervisor_pid = unsafe { libc::getpid() };
@@ -615,7 +615,7 @@ pub fn run_main() -> ! {
         if let Some(expected) = expected_cwd_identity {
             inner.insert(1, format!("--expected-cwd-identity={expected}"));
         }
-        if transparent_tcp && inherit_pid_namespace {
+        if inherit_pid_namespace {
             inner.insert(1, "--inherit-pid-namespace".to_string());
         }
         run_bwrap_with_proc_fallback(

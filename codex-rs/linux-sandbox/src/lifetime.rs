@@ -44,7 +44,7 @@ impl LauncherWatch {
             let lifetime = open_lifetime(pid)
                 .unwrap_or_else(|err| panic!("failed to open Bubblewrap monitor pidfd: {err}"));
             // Replace Bubblewrap's immediate SIGKILL with a watch on the same
-            // process so we can kill the separate workload group first.
+            // process so this supervisor can shut down the workload first.
             // No workload has been forked at this point.
             if unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, 0) } < 0 {
                 let err = io::Error::last_os_error();
