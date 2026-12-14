@@ -168,7 +168,9 @@ async fn shell_snapshot_concurrent_replays_keep_independent_readers(
     } else {
         ""
     };
-    let replay_checks = if shell == "zsh" {
+    let replay_checks = if deny_fd_path {
+        "if [ -L /dev/fd ] || [ -r /dev/fd ] || [ -w /dev/fd ] || [ -x /dev/fd ]; then exit 47; fi\n"
+    } else if shell == "zsh" {
         "eval snapshot_quoted\n[[ -o rcquotes ]] || exit 46\n"
     } else {
         ""
