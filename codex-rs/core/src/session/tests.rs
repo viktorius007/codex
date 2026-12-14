@@ -13874,6 +13874,10 @@ fn prepare_collaboration_turn(turn: &mut Arc<TurnContext>) {
         .features
         .enable(Feature::MultiAgentV2)
         .expect("enable multi-agent v2");
+    config
+        .features
+        .disable(Feature::ModelCatalogInContext)
+        .expect("exercise the catalog embedded in the spawn tool");
     config.multi_agent_v2.hide_spawn_agent_metadata = false;
     config.multi_agent_v2.expose_spawn_agent_model_overrides = true;
 }
