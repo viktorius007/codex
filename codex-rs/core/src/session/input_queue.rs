@@ -556,7 +556,7 @@ impl InputQueue {
         deliveries
     }
 
-    pub(crate) async fn drain_async_results_for_suspension(
+    pub(crate) async fn drain_async_agent_results_for_shutdown(
         &self,
     ) -> Vec<crate::PendingAgentMessage> {
         drop(self.lock_imported_mailbox().await);

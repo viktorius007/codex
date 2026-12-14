@@ -496,11 +496,15 @@ pub(super) async fn shutdown_session_runtime(sess: &Arc<Session>) {
     let runtime = &sess.services.local_agent_runtime;
     let wakes_root = runtime.suspension_root() == Some(sess.thread_id)
         && (sess.has_outstanding_durable_sleep() || sess.should_wake_on_agent_messages().await);
-    let startup_prewarm = {
+    let (startup_prewarm, is_root) = {
         let mut state = sess.state.lock().await;
         // Stop admission and take the current warmup together so resume cannot replace it.
         state.shutting_down = true;
-        state.take_session_startup_prewarm()
+        let is_root = !state
+            .session_configuration
+            .session_source
+            .is_non_root_agent();
+        (state.take_session_startup_prewarm(), is_root)
     };
     if let Some(startup_prewarm) = startup_prewarm {
         startup_prewarm.abort().await;
@@ -524,8 +528,9 @@ pub(super) async fn shutdown_session_runtime(sess: &Arc<Session>) {
             .await;
     }
     // A draining host can reject an idle root's wake and then shut down normally.
-    // Evicted workers must keep their mailbox for reload.
-    if runtime.suspension_root().is_some()
+    // Evicted workers must keep their mailbox and asynchronous results for reload.
+    let is_suspending = runtime.suspension_root().is_some();
+    let mut pending = if is_suspending
         || sess
             .input_queue
             .has_mailbox_items_matching(|mail| {
@@ -534,49 +539,54 @@ pub(super) async fn shutdown_session_runtime(sess: &Arc<Session>) {
             })
             .await
     {
-        let mut pending: Vec<_> = sess
-            .input_queue
+        sess.input_queue
             .drain_mailbox()
             .await
             .into_iter()
             .map(|mail| mail.communication)
             .filter(crate::PendingAgentMessage::awaits_result_write)
-            .collect();
-        if runtime.suspension_root().is_some() {
-            pending.extend(sess.input_queue.drain_async_results_for_suspension().await);
+            .collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
+    if is_suspending || is_root {
+        pending.extend(
+            sess.input_queue
+                .drain_async_agent_results_for_shutdown()
+                .await,
+        );
+    }
+    if !pending.is_empty() && sess.live_thread().is_some() {
+        let turn_id = {
+            let state = sess.state.lock().await;
+            state.last_started_turn_id.clone().or_else(|| {
+                state
+                    .turn_attribution
+                    .as_ref()
+                    .map(|turn| turn.turn_id.clone())
+            })
+        };
+        if wakes_root {
+            if let Some(turn_id) = turn_id.as_ref() {
+                runtime.record_root_wake_after(turn_id.clone());
+            } else {
+                runtime.record_shutdown_failure(AgentTreeShutdownFailure::operation_failed(
+                    "tree_suspension",
+                    "record_root_wake",
+                    Some(sess.thread_id),
+                    "missing_previous_turn",
+                ));
+            }
         }
-        if !pending.is_empty() && sess.live_thread().is_some() {
-            let turn_id = {
-                let state = sess.state.lock().await;
-                state.last_started_turn_id.clone().or_else(|| {
-                    state
-                        .turn_attribution
-                        .as_ref()
-                        .map(|turn| turn.turn_id.clone())
-                })
-            };
-            if wakes_root {
-                if let Some(turn_id) = turn_id.as_ref() {
-                    runtime.record_root_wake_after(turn_id.clone());
-                } else {
-                    runtime.record_shutdown_failure(AgentTreeShutdownFailure::operation_failed(
-                        "tree_suspension",
-                        "record_root_wake",
-                        Some(sess.thread_id),
-                        "missing_previous_turn",
-                    ));
-                }
-            }
-            let context = sess
-                .new_turn_with_default_settings(
-                    turn_id.unwrap_or_else(super::new_submission_id),
-                    Default::default(),
-                )
+        let context = sess
+            .new_turn_with_default_settings(
+                turn_id.unwrap_or_else(super::new_submission_id),
+                Default::default(),
+            )
+            .await;
+        for result in pending {
+            sess.record_inter_agent_communication(&context, context.model_info(), result)
                 .await;
-            for result in pending {
-                sess.record_inter_agent_communication(&context, context.model_info(), result)
-                    .await;
-            }
         }
     }
     super::async_compaction::shutdown(sess).await;
