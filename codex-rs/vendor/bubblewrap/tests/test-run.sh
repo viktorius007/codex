@@ -95,6 +95,23 @@ ok "--symlink doesn't overwrite a conflicting symlink"
 $RUN --unshare-pid --dev /dev ls -al /dev/{stdin,stdout,stderr,null,random,urandom,fd,core} >/dev/null
 ok "all expected devices were created"
 
+$RUN --unshare-pid --proc /proc --dev-no-fd /dev bash -ec '
+    test ! -e /dev/fd
+    test ! -L /dev/fd
+    test -c /dev/null
+    test -c /dev/ptmx
+    test "$(stat -f -c %T /dev/pts)" = devpts
+    test "$(readlink /dev/stdin)" = /proc/self/fd/0
+    test "$(readlink /dev/stdout)" = /proc/self/fd/1
+    test "$(readlink /dev/stderr)" = /proc/self/fd/2
+'
+$RUN --unshare-pid --proc /proc --dev-no-fd /dev \
+    --perms 000 --tmpfs /dev/fd --remount-ro /dev/fd bash -ec '
+    test "$(stat -c %a /dev/fd)" = 0
+    grep -q " /dev/fd ro[, ]" /proc/self/mountinfo
+'
+ok "--dev-no-fd preserves devices and allows a sealed mount at /dev/fd"
+
 # Test --as-pid-1
 $RUN --unshare-pid --as-pid-1 --bind / / bash -c 'echo $$' > as_pid_1.txt
 assert_file_has_content as_pid_1.txt "1"

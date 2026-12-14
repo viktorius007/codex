@@ -406,6 +406,11 @@
       <listitem><para>Mount new devtmpfs on <arg choice="plain">DEST</arg></para></listitem>
     </varlistentry>
     <varlistentry>
+      <term><option>--dev-no-fd <arg choice="plain">DEST</arg></option></term>
+      <listitem><para>Mount new devtmpfs on <arg choice="plain">DEST</arg> without the
+        <filename>fd</filename> symlink.</para></listitem>
+    </varlistentry>
+    <varlistentry>
       <term><option>--tmpfs <arg choice="plain">DEST</arg></option></term>
       <listitem>
         <para>Mount new tmpfs on <arg choice="plain">DEST</arg>.

@@ -41,6 +41,7 @@ _bwrap() {
 		--chdir
 		--chmod
 		--dev
+		--dev-no-fd
 		--dev-bind
 		--die-with-parent
 		--dir
