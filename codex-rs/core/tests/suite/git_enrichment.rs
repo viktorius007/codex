@@ -260,8 +260,11 @@ async fn startup_prewarm_skips_git_enrichment_and_user_turn_observes_fresh_state
 
     let (repo, initial_head) = create_git_repo()?;
     let saved_git = TempDir::new()?;
+    let git_head = repo.path().join(".git/HEAD");
+    let saved_head = saved_git.path().join("HEAD");
     if matches!(git_metadata, GitMetadataAtStartup::RestoredAfterPrewarm) {
-        std::fs::rename(repo.path().join(".git"), saved_git.path().join("git"))?;
+        // Sandbox startup can reserve the .git directory as a protected mount point.
+        std::fs::rename(&git_head, &saved_head)?;
     }
     let server = start_websocket_server(vec![vec![
         vec![ev_response_created("warm-1"), ev_completed("warm-1")],
@@ -299,7 +302,7 @@ async fn startup_prewarm_skips_git_enrichment_and_user_turn_observes_fresh_state
     assert!(turn_metadata(&prewarm)?.get("workspaces").is_none());
 
     if matches!(git_metadata, GitMetadataAtStartup::RestoredAfterPrewarm) {
-        std::fs::rename(saved_git.path().join("git"), repo.path().join(".git"))?;
+        std::fs::rename(&saved_head, &git_head)?;
     }
     run_git(repo.path(), &["checkout", "-qb", "next"])?;
     run_git(repo.path(), &["commit", "--allow-empty", "-qm", "next"])?;
