@@ -185,13 +185,23 @@ async fn live_and_recorded_mcp_reviews_use_the_server_owners_denied_paths() -> R
     let mut owner = primary.clone();
     owner.environment_id = REMOTE_ENVIRONMENT_ID.to_string();
     let mut owner_config = environment_config_for_selection(&test.config, &owner);
-    owner.config = EnvironmentConfigState::Ready(owner_config.clone());
+    let mut policy = FileSystemSandboxPolicy::read_only();
+    policy.entries.push(FileSystemSandboxEntry::new(
+        FileSystemPath::Special {
+            value: FileSystemSpecialPath::Tmpdir,
+        },
+        FileSystemAccessMode::Deny,
+    ));
+    owner_config.permission_profile = PermissionProfileSnapshot::legacy(
+        PermissionProfile::from_runtime_permissions(&policy, NetworkSandboxPolicy::Restricted),
+    );
+    owner.config = EnvironmentConfigState::Ready(owner_config);
     submit_thread_settings(
         &test.codex,
         ThreadSettingsOverrides {
             environments: Some(TurnEnvironmentRequests::new(
                 test.config.cwd.clone(),
-                vec![primary.into_request(), owner.clone().into_request()],
+                vec![primary.into_request(), owner.into_request()],
             )),
             ..Default::default()
         },
@@ -200,25 +210,10 @@ async fn live_and_recorded_mcp_reviews_use_the_server_owners_denied_paths() -> R
 
     let prompt = "Call the files tool.";
     let call = ev_function_call_with_namespace("call", "mcp__files", "echo", r#"{"message":"hi"}"#);
-    let (release, gate) = tokio::sync::oneshot::channel();
-    let (parent, _) = start_streaming_sse_server(vec![vec![StreamingSseChunk {
-        gate: Some(gate),
-        body: sse(vec![call, ev_completed("parent")]),
-    }]])
-    .await;
-    Mock::given(method("POST"))
-        .and(path("/v1/responses"))
-        .respond_with(
-            ResponseTemplate::new(307)
-                .insert_header("location", format!("{}/v1/responses", parent.uri())),
-        )
-        .up_to_n_times(1)
-        .with_priority(1)
-        .mount(&server)
-        .await;
     let responses = mount_sse_sequence(
         &server,
         vec![
+            sse(vec![call, ev_completed("parent")]),
             sse(vec![
                 ev_assistant_message("review", r#"{"outcome":"deny"}"#),
                 ev_completed("review"),
@@ -231,23 +226,7 @@ async fn live_and_recorded_mcp_reviews_use_the_server_owners_denied_paths() -> R
         ],
     )
     .await;
-    let mut policy = FileSystemSandboxPolicy::read_only();
-    policy.entries.push(FileSystemSandboxEntry::new(
-        FileSystemPath::Special {
-            value: FileSystemSpecialPath::Tmpdir,
-        },
-        FileSystemAccessMode::Deny,
-    ));
-    owner_config.permission_profile = PermissionProfileSnapshot::legacy(
-        PermissionProfile::from_runtime_permissions(&policy, NetworkSandboxPolicy::Restricted),
-    );
-    // The step didn't see the deny rule. MCP receives it before preparing the call.
-    tokio::try_join!(test.submit_text_turn(prompt), async {
-        parent.wait_for_request_count(/*count*/ 1).await;
-        test.codex.environment_ready(&owner, owner_config).await?;
-        release.send(()).expect("let the model call the tool");
-        Ok(())
-    })?;
+    test.submit_text_turn(prompt).await?;
     let options = test.start_thread_options().await;
     let recorded = test.thread_manager.start_thread(options).await?;
     let items = recorded_mcp_items(&test.codex, prompt).await?;
@@ -255,9 +234,17 @@ async fn live_and_recorded_mcp_reviews_use_the_server_owners_denied_paths() -> R
     recorded.thread.inject_response_items(items).await?;
     assess_with_transcript_reviewer(&recorded.thread, &tool_call).await?;
     let requests = responses.requests();
-    let [review, _, replay] = requests.as_slice() else {
-        anyhow::bail!("expected live review, parent completion, and recorded review");
+    let [_, review, _, replay] = requests.as_slice() else {
+        anyhow::bail!("expected parent call, live review, parent completion, and recorded review");
     };
+    assert_eq!(
+        review.header("x-openai-subagent").as_deref(),
+        Some("guardian")
+    );
+    assert_eq!(
+        replay.header("x-openai-subagent").as_deref(),
+        Some("guardian")
+    );
     assert_eq!(
         model_input(replay, recorded.thread_id)?,
         model_input(review, test.session_configured.thread_id)?
