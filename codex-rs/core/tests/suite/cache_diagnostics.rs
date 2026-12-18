@@ -304,7 +304,7 @@ async fn reused_websocket_diagnostics_do_not_keep_the_first_attempt_observer() -
     scripted_requests.extend(two_response_tool_sequence());
     let server = start_websocket_server(vec![scripted_requests]).await;
     let mut builder = test_codex();
-    let test = builder.build_with_websocket_server(&server).await?;
+    let test = builder.build_with_prewarmed_websocket(&server).await?;
 
     test.submit_turn(USER_CANARY).await?;
     test.codex.shutdown_and_wait().await?;

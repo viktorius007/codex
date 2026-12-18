@@ -718,11 +718,22 @@ impl WorldState {
         }
     }
 
-    /// Input renders its own additional context first, then borrows the user
-    /// instructions and environment from the complete step used for compaction.
+    /// Sections held back with new user instructions, in the order input renders them.
+    ///
+    /// The agent-specific role and mode follow the shared instructions and environment so a
+    /// fresh child reuses its parent's prompt prefix up to the role boundary.
+    const INPUT_STEP_SECTIONS: [&'static str; 4] = [
+        AgentsMdState::ID,
+        EnvironmentsState::ID,
+        MultiAgentUsageHintState::ID,
+        MultiAgentModeState::ID,
+    ];
+
+    /// Input renders its own additional context first, then borrows the held-back
+    /// sections from the complete step used for compaction.
     fn sections(&self) -> impl Iterator<Item = (&'static str, &dyn ErasedWorldStateSection)> {
         let contextual = self.input_step.iter().flat_map(|step| {
-            [AgentsMdState::ID, EnvironmentsState::ID]
+            Self::INPUT_STEP_SECTIONS
                 .into_iter()
                 .filter_map(move |id| step.sections.get_key_value(id))
         });
@@ -823,19 +834,19 @@ impl WorldState {
     ) -> (WorldStateSnapshot, Vec<WorldStateUpdate>) {
         let mut snapshot = WorldStateSnapshot::default();
         let mut updates = Vec::new();
-        let mut group_environment = false;
+        let mut hold_for_input = false;
         for (id, section) in self.sections() {
             if matches!(scope, RenderScope::FullContext) && !section.include_in_full_context() {
                 continue;
             }
             let (prior, retained) = previous(id, section);
             let (section_snapshot, section_updates) = section.render_diff(prior, retained);
-            // Only move the environment when it shares a message with new instructions.
+            // Only move the other sections when new instructions move.
             if self.with_input && id == AgentsMdState::ID && !section_updates.is_empty() {
-                group_environment = true;
+                hold_for_input = true;
             }
             let (section_snapshot, section_updates) =
-                if group_environment && matches!(id, AgentsMdState::ID | EnvironmentsState::ID) {
+                if hold_for_input && Self::INPUT_STEP_SECTIONS.contains(&id) {
                     if id == EnvironmentsState::ID
                         && !section_updates.is_empty()
                         && self.host_roster_reader.is_some()

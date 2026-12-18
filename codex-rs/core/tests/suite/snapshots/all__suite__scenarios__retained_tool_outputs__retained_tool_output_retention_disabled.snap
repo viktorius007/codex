@@ -6,8 +6,8 @@ Scenario: With retention disabled, the client can still send retain=true. The un
 
 ## Window 1
 -- request 1 (turn) --
-00:additional_tools/developer (3; hash=201f29b5f1f92e3f):
-        - namespace/functions; hash=7611e06869d676cc
+00:additional_tools/developer (3; hash=b8d57b5bb2ac008e):
+        - namespace/functions; hash=51135f536705d4e9
           - custom/exec
           - function/wait
           - function/request_user_input_async
@@ -44,14 +44,8 @@ Scenario: With retention disabled, the client can still send retain=true. The un
 
 ## Window 2 (after request 2: input diverged at item 06)
 -- request 3 (turn) --
-10:message/assistant:
-    I will use those task details.
-11:function_call_output/codex_app.send_message_to_thread:Report your findings without changing files.
-
-## Window 2 (after request 3: input diverged at item 11)
--- request 4 (compaction) --
-00:additional_tools/developer (3; hash=201f29b5f1f92e3f):
-        - namespace/functions; hash=7611e06869d676cc
+00:additional_tools/developer (3; hash=b8d57b5bb2ac008e):
+        - namespace/functions; hash=51135f536705d4e9
           - custom/exec
           - function/wait
           - function/request_user_input_async
@@ -86,10 +80,10 @@ Scenario: With retention disabled, the client can still send retain=true. The un
     I will use those task details.
 09:function_call_output/codex_app.send_message_to_thread:Report your findings without changing files.
 
-## Window 3 (after request 4: input diverged at item 06)
--- request 5 (turn) --
-00:additional_tools/developer (3; hash=201f29b5f1f92e3f):
-        - namespace/functions; hash=7611e06869d676cc
+## Window 3 (after request 4: input diverged at item 09)
+-- request 5 (compaction) --
+00:additional_tools/developer (3; hash=b8d57b5bb2ac008e):
+        - namespace/functions; hash=51135f536705d4e9
           - custom/exec
           - function/wait
           - function/request_user_input_async
@@ -127,8 +121,8 @@ Scenario: With retention disabled, the client can still send retain=true. The un
 
 ## Window 4 (after request 5: input diverged at item 06)
 -- request 6 (turn) --
-00:additional_tools/developer (3; hash=10216a458ba4c6ce):
-        - namespace/functions; hash=f3d4d72f9b6a0671
+00:additional_tools/developer (3; hash=b8d57b5bb2ac008e):
+        - namespace/functions; hash=51135f536705d4e9
           - custom/exec
           - function/wait
           - function/request_user_input_async

@@ -5,9 +5,9 @@ expression: "context_snapshot::format_context_snapshot(\"A Code Mode script drop
 Scenario: A Code Mode script drops its command handle. WorldState retains it while polling is unavailable, restores it after compaction, preserves exited results, clears drained sessions, and deletes stale handles after restart.
 
 ## Window 1
--- request 1 (turn) --
-00:additional_tools/developer (3; hash=201f29b5f1f92e3f):
-        - namespace/functions; hash=7611e06869d676cc
+-- request 1 (request) --
+00:additional_tools/developer (3; hash=b8d57b5bb2ac008e):
+        - namespace/functions; hash=51135f536705d4e9
           - custom/exec
           - function/wait
           - function/request_user_input_async
@@ -53,9 +53,9 @@ Scenario: A Code Mode script drops its command handle. WorldState retains it whi
     Keep the command running.
 
 ## Window 2 (after request 3: settings changed (model))
--- request 4 (turn) --
-00:additional_tools/developer (3; hash=201f29b5f1f92e3f):
-        - namespace/functions; hash=7611e06869d676cc
+-- request 4 (request) --
+00:additional_tools/developer (3; hash=b8d57b5bb2ac008e):
+        - namespace/functions; hash=51135f536705d4e9
           - custom/exec
           - function/wait
           - function/request_user_input_async
@@ -157,8 +157,8 @@ Scenario: A Code Mode script drops its command handle. WorldState retains it whi
     <command_sessions>running 1000</command_sessions>
 11:message/developer:
     This is an incremental tools update. Previously declared tools remain available for direct calls unless ...here, its latest definition replaces the earlier one. [hash=bceb65fad1afdf9c]
-12:additional_tools/developer (1; hash=f645c90135909668):
-        - namespace/functions; hash=f5e8d7377a65fbd4
+12:additional_tools/developer (1; hash=0412b48f836af216):
+        - namespace/functions; hash=f2a2a816f315bb10
           - custom/exec
 13:message/developer:
     <model_instructions>

@@ -6,8 +6,8 @@ Scenario: Catalog instructions bracket the newer user message and completed tool
 
 ## Window 1
 -- request 1 (request) --
-00:additional_tools/developer (3; hash=201f29b5f1f92e3f):
-        - namespace/functions; hash=7611e06869d676cc
+00:additional_tools/developer (3; hash=b8d57b5bb2ac008e):
+        - namespace/functions; hash=51135f536705d4e9
           - custom/exec
           - function/wait
           - function/request_user_input_async
@@ -33,12 +33,12 @@ Scenario: Catalog instructions bracket the newer user message and completed tool
         - message_user: Ask the user questions.
         </tools>
     [03] install_budget: 400 tokens remain.
-05:message/developer:
-    <MULTI_AGENT_ROLE>
-06:message/developer:
-    <MULTI_AGENT_MODE>
-07:message/user:
+05:message/user:
     <ENVIRONMENT_CONTEXT>
+06:message/developer:
+    <MULTI_AGENT_ROLE>
+07:message/developer:
+    <MULTI_AGENT_MODE>
 08:message/developer:
     The following messages arrived after the summary's cutoff.
 09:message/developer[3]:
