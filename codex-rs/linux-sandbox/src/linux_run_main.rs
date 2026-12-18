@@ -751,10 +751,10 @@ fn run_bwrap_with_proc_fallback(
             command_cwd,
             options,
         )
-        .unwrap_or_else(|err| exit_with_bwrap_build_error(err))
     };
-    let mut plan = Some(build_command(options));
     // The real mount plan can require features that the synthetic proc probe does not.
+    // Select the launcher even when planning fails, then report that failure.
+    let plan = build_command(options);
     let system_bwrap = initialize_bwrap_launcher(
         file_system_sandbox_policy,
         sandbox_policy_cwd,
@@ -770,6 +770,7 @@ fn run_bwrap_with_proc_fallback(
             crate::launcher::FdMountSupport::AllowLegacy
         },
     );
+    let mut plan = Some(plan.unwrap_or_else(|err| exit_with_bwrap_build_error(err)));
 
     // Transparent TCP with PID isolation requires a fresh procfs. With PID
     // inheritance it uses the policy's existing procfs view. Relay readiness
@@ -783,12 +784,15 @@ fn run_bwrap_with_proc_fallback(
         // Keep the retry silent so sandbox-internal diagnostics do not leak into the
         // child process stderr stream.
         options.mount_proc = false;
-        plan = Some(build_command(options));
+        plan = None;
     }
 
     let mut replanned = false;
     let mut bwrap_args = loop {
-        let mut bwrap_args = plan.take().unwrap_or_else(|| build_command(options));
+        let mut bwrap_args = plan
+            .take()
+            .map_or_else(|| build_command(options), Ok)
+            .unwrap_or_else(|err| exit_with_bwrap_build_error(err));
         if matches!(
             options.network_mode,
             BwrapNetworkMode::ProxyOnly | BwrapNetworkMode::PreparedProxy
