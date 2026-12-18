@@ -71,7 +71,8 @@ async fn host_catalog_entries_carry_their_render_metadata() -> Result<(), Box<dy
             catalog.entries[0].remote_plugin_id.as_deref(),
         ),
         (
-            Some(root.to_string_lossy().replace('\\', "/").as_str()),
+            // Stable plugin packages carry no cache path, so they have no alias root.
+            None,
             Some(SkillScope::User),
             Some("demo@local"),
             Some("Plugin_demo"),

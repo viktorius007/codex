@@ -375,9 +375,11 @@ impl SkillCatalogEntry {
             .unwrap_or_else(|| self.main_prompt.as_str())
     }
 
-    /// Host plugin skills use stable `skill://<plugin_id>` packages instead of cache paths.
+    /// Host plugin skills use stable `skill://<plugin_id>` packages instead of displayed paths.
     pub(crate) fn is_plugin_package(&self) -> bool {
-        self.authority.kind == SkillSourceKind::Host && self.id.0.starts_with("skill://")
+        self.authority.kind == SkillSourceKind::Host
+            && self.display_path.is_none()
+            && self.id.0.starts_with("skill://")
     }
 
     pub(crate) fn alias_root(&self) -> Option<&str> {
