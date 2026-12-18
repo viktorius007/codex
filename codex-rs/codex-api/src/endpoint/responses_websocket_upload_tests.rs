@@ -338,6 +338,7 @@ async fn websocket_completion_only_carries_one_matching_measurement() {
             WsRequestText {
                 text: r#"{"type":"response.create"}"#.into(),
                 private: false,
+                observation: None,
             },
             TIMEOUT,
             /*telemetry*/ None,

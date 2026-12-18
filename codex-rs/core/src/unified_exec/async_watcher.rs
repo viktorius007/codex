@@ -187,7 +187,7 @@ pub(crate) fn exit_watcher(
             .as_ref()
             .is_some_and(|armed| armed.load(Ordering::Acquire))
         {
-            let output = resolve_aggregated_output(&output_buffer, String::new()).await;
+            let output = resolve_aggregated_output(&output_buffer, "").await;
             Some(ContextualUserFragment::into(ExecCompletion::new(
                 &call_id, process_id, &command, exit_code, &output,
             )))

@@ -1803,7 +1803,7 @@ impl ModelClient {
                 with_default_stream_exclusions(api_provider),
                 api_auth,
             )
-            .with_endpoint(responses_endpoint(responses_headers))
+            .with_endpoint(responses_endpoint(&headers))
             .connect(
                 http_client_factory,
                 headers,

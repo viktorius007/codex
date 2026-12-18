@@ -116,7 +116,6 @@ async fn empty_timed_yields_stay_inside_one_wait_until_useful_output() -> anyhow
     let invocation = ToolInvocation {
         session,
         step_context: StepContext::for_test(Arc::clone(&turn)),
-        turn,
         cancellation_token: CancellationToken::new(),
         tracker: Arc::new(tokio::sync::Mutex::new(TurnDiffTracker::new())),
         call_id: "wait-call".into(),

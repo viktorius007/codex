@@ -72,6 +72,7 @@ enum ReadTarget<'a> {
 
 fn skills_extension_config(_: &TestConfig) -> SkillsExtensionConfig {
     SkillsExtensionConfig {
+        catalog_layout: Default::default(),
         include_instructions: true,
         max_context_tokens: None,
         bundled_skills_enabled: false,

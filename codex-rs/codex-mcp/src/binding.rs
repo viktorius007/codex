@@ -140,7 +140,7 @@ impl McpBinding {
                 .then_some(sampled);
         }
         let frozen = self
-            .tools
+            .tools()
             .iter()
             .find(|info| info.server_key() == server && info.tool.name.as_ref() == tool)?;
         if self.config.as_ref() != current.config.as_ref()
