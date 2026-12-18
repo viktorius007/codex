@@ -3,7 +3,7 @@ source: cli/tests/doctor_enterprise_network.rs
 assertion_line: 223
 expression: stdout
 ---
-Codex Doctor v0.177.4+local.16
+Codex Doctor v0.179.0+local.17
 
 Configuration
   [ok] config       loaded
